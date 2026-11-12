@@ -1,7 +1,6 @@
-import Anthropic from '@anthropic-ai/sdk'
 import { z } from 'zod'
 
-/** Anthropic rejects requests over 32 MB; keep well under it after base64 expansion. */
+/** OpenAI file inputs are capped at 32 MB; keep well under it after base64 expansion. */
 export const TB_ANALYSIS_MAX_PDF_BYTES = 20 * 1024 * 1024
 
 /** Below this the text layer is assumed absent (scanned report) and the PDF is sent instead. */
@@ -104,7 +103,33 @@ How to read them:
 Do not classify the result as positive, negative, or indeterminate — a separate validated rule engine does that from the values you return. extraction_confidence describes only how reliably you could read the numbers off the page.`
 
 function defaultModel(): string {
-  return process.env.ANTHROPIC_TB_MODEL?.trim() || 'claude-opus-5'
+  return process.env.OPENAI_TB_MODEL?.trim() || 'gpt-4o'
+}
+
+type ChatCompletionResponse = {
+  model?: string
+  choices?: Array<{
+    finish_reason?: string | null
+    message?: { content?: string | null; refusal?: string | null }
+  }>
+}
+
+/** Leading number of a printed value, ignoring censoring: ">10.00" -> 10, "<0.05" -> 0.05. */
+function boundFromRaw(raw: string | null): number | null {
+  const m = raw?.replace(',', '.').match(/^\s*[<>≤≥=]?\s*(-?\d+(?:\.\d+)?)/)
+  return m ? Number(m[1]) : null
+}
+
+/**
+ * The prompt asks for the numeric bound of censored values, but the model sometimes leaves the
+ * number null while copying ">10.00" into raw. Fill the gap so the rule engine can classify.
+ */
+function fillCensoredBounds(values: ExtractedQftValues): ExtractedQftValues {
+  const out = { ...values }
+  for (const key of ['nil', 'tb1_nil', 'tb2_nil', 'mitogen_nil'] as const) {
+    if (out[key] == null) out[key] = boundFromRaw(values.raw[key])
+  }
+  return out
 }
 
 export class TbAnalysisConfigError extends Error {}
@@ -134,7 +159,7 @@ async function readPdfTextLayer(bytes: Uint8Array): Promise<string | null> {
 }
 
 /**
- * Send the report PDF to Claude and return the QFT values it reads off the page.
+ * Send the report to OpenAI and return the QFT values it reads off the page.
  *
  * Classification is intentionally not asked for — see `classifyQuantiferon`.
  */
@@ -142,61 +167,73 @@ export async function extractQftValuesFromPdf(
   pdfBytes: Uint8Array,
   options: { fileName?: string } = {}
 ): Promise<{ values: ExtractedQftValues; model: string }> {
-  const apiKey = process.env.ANTHROPIC_API_KEY?.trim()
+  const apiKey = process.env.OPENAI_API_KEY?.trim()
   if (!apiKey) {
-    throw new TbAnalysisConfigError('ANTHROPIC_API_KEY is not configured')
+    throw new TbAnalysisConfigError('OPENAI_API_KEY is not configured')
   }
   if (pdfBytes.byteLength > TB_ANALYSIS_MAX_PDF_BYTES) {
     throw new TbAnalysisExtractionError('Report is too large to analyze')
   }
 
-  const client = new Anthropic({ apiKey })
   const model = defaultModel()
+  const fileName = options.fileName?.trim() || 'tb-report.pdf'
   const label = options.fileName ? ` (${options.fileName})` : ''
 
   // Text costs a fraction of what the same report costs as page images, so only fall back
   // to sending the PDF itself when there is no text layer to read.
   const textLayer = await readPdfTextLayer(pdfBytes)
-  const content: Anthropic.Beta.BetaContentBlockParam[] = textLayer
-    ? [{ type: 'text', text: `Report${label} text:\n\n${textLayer}` }]
+  const content = textLayer
+    ? [{ type: 'text', text: `Report${label} text:
+
+${textLayer}` }]
     : [
         {
-          type: 'document',
-          source: {
-            type: 'base64',
-            media_type: 'application/pdf',
-            data: Buffer.from(pdfBytes).toString('base64'),
+          type: 'file',
+          file: {
+            filename: fileName,
+            file_data: `data:application/pdf;base64,${Buffer.from(pdfBytes).toString('base64')}`,
           },
         },
         { type: 'text', text: `Extract the QuantiFERON values from this report${label}.` },
       ]
 
-  const response = await client.beta.messages.create({
-    model,
-    max_tokens: 2000,
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
-    system: SYSTEM_PROMPT,
-    output_config: {
-      effort: 'low',
-      format: { type: 'json_schema', schema: OUTPUT_SCHEMA },
+  const res = await fetch('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
     },
-    messages: [{ role: 'user', content }],
+    body: JSON.stringify({
+      model,
+      max_tokens: 2000,
+      temperature: 0,
+      response_format: {
+        type: 'json_schema',
+        json_schema: { name: 'qft_values', strict: true, schema: OUTPUT_SCHEMA },
+      },
+      messages: [
+        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'user', content },
+      ],
+    }),
   })
 
-  if (response.stop_reason === 'refusal') {
+  if (!res.ok) {
+    const errText = await res.text()
+    throw new Error(`OpenAI request failed: ${res.status} ${errText.slice(0, 500)}`)
+  }
+
+  const response = (await res.json()) as ChatCompletionResponse
+  const choice = response.choices?.[0]
+
+  if (choice?.message?.refusal) {
     throw new TbAnalysisExtractionError('The model declined to analyze this document')
   }
-  if (response.stop_reason === 'max_tokens') {
+  if (choice?.finish_reason === 'length') {
     throw new TbAnalysisExtractionError('The report was too complex to read in one pass')
   }
 
-  const text = response.content
-    .filter((block): block is Anthropic.Beta.BetaTextBlock => block.type === 'text')
-    .map((block) => block.text)
-    .join('')
-    .trim()
-
+  const text = choice?.message?.content?.trim()
   if (!text) {
     throw new TbAnalysisExtractionError('The model returned no result for this document')
   }
@@ -213,5 +250,5 @@ export async function extractQftValuesFromPdf(
     throw new TbAnalysisExtractionError('Could not read the values from this document')
   }
 
-  return { values: parsed.data, model: response.model ?? model }
+  return { values: fillCensoredBounds(parsed.data), model: response.model ?? model }
 }
