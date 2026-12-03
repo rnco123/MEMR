@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { signIn as adaptiveSignIn } from './helpers/sign-in'
-import { hasCredentials } from './helpers/auth'
+import { hasCredentials, signInAs } from './helpers/auth'
 import { createDoctorEncounter } from './helpers/encounters'
 import { isShown } from './helpers/wait'
 
@@ -206,4 +206,99 @@ test.describe('Doctor — SOAP Notes', () => {
       console.log('ℹ Save button not visible — encounter may not be in an editable state')
     }
   })
+})
+
+const EMAIL_SOAP = /\/api\/encounters\/\d+\/doctor-soap\/email$/
+
+/** Shows the "Email to patient" button, saving a blank-started SOAP note first if needed. */
+async function ensureSoapCanBeEmailed(page: Page) {
+  await expect(page.getByText(/doctor soap notes|ai soap notes/i).first()).toBeVisible({ timeout: 20000 })
+  const emailBtn = page.getByRole('button', { name: 'Email to patient' })
+  if (await isShown(emailBtn, 5000)) return emailBtn
+
+  await page.getByRole('button', { name: /start blank/i }).click()
+  const soapTextareas = page.locator('textarea:not([disabled])')
+  await expect(soapTextareas.first()).toBeVisible({ timeout: 10000 })
+  const notes = ['Mild headache for 2 days.', 'BP 120/80. HR 72.', 'Tension headache.', 'Ibuprofen 400mg PRN.']
+  for (const [i, text] of notes.entries()) await soapTextareas.nth(i).fill(text)
+
+  const saved = page.waitForResponse(r => r.url().includes('/doctor-soap') && r.request().method() === 'PUT', {
+    timeout: 30000,
+  })
+  await page.getByRole('button', { name: /^save$/i }).first().click()
+  expect((await saved).ok(), 'SOAP save failed').toBeTruthy()
+
+  await expect(emailBtn).toBeVisible({ timeout: 10000 })
+  return emailBtn
+}
+
+// Sending for real would email a staging patient through Resend, so the POST is
+// intercepted; the route's auth checks are exercised unmocked below.
+test.describe('Doctor — Email SOAP to patient', () => {
+  test.setTimeout(300000)
+
+  test.beforeEach(async ({ playwright }, testInfo) => {
+    if (!hasCredentials('doctor') || !hasCredentials('nurse')) return
+    await createDoctorEncounter(playwright, testInfo.project.use.baseURL!, { advanceTo: 'final_review' })
+  })
+
+  test('doctor emails the SOAP note and sees the confirmation (mocked send)', async ({ page }) => {
+    requireCredentials()
+    const sends: string[] = []
+    await page.route(EMAIL_SOAP, async route => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      sends.push(route.request().url())
+      await route.fulfill({
+        json: {
+          success: true,
+          data: { message_id: 'e2e-msg', patient_email: 'patient@example.com', sent_at: new Date().toISOString() },
+        },
+      })
+    })
+
+    await signInAsDoctor(page)
+    await openEncounterModalAndGoToDetails(page)
+    const emailBtn = await ensureSoapCanBeEmailed(page)
+
+    await emailBtn.click()
+    await expect(page.getByText('SOAP notes emailed to patient')).toBeVisible({ timeout: 10000 })
+    expect(sends).toHaveLength(1)
+    await expect(emailBtn).toBeEnabled()
+  })
+
+  test('a failed send shows the provider error (mocked)', async ({ page }) => {
+    requireCredentials()
+    const reason = 'The notify.myclinicmd.com domain is not verified.'
+    await page.route(EMAIL_SOAP, async route => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      await route.fulfill({ status: 502, json: { error: reason, code: 'EMAIL_SEND_FAILED' } })
+    })
+
+    await signInAsDoctor(page)
+    await openEncounterModalAndGoToDetails(page)
+    const emailBtn = await ensureSoapCanBeEmailed(page)
+
+    await emailBtn.click()
+    await expect(page.getByText(reason)).toBeVisible({ timeout: 10000 })
+    await expect(page.getByText('SOAP notes emailed to patient')).toHaveCount(0)
+    await expect(emailBtn).toBeEnabled()
+  })
+})
+
+// The role check runs before the encounter is loaded or any email is built,
+// so these never reach Resend.
+test.describe('Email SOAP — who cannot send', () => {
+  test.setTimeout(120000)
+  const url = '/api/encounters/1/doctor-soap/email'
+
+  test('signed-out request is rejected', async ({ request }) => {
+    expect([401, 403]).toContain((await request.post(url)).status())
+  })
+
+  for (const role of ['admin', 'manager'] as const) {
+    test(`${role} cannot email a SOAP note`, async ({ page }) => {
+      await signInAs(page, role)
+      expect((await page.request.post(url)).status()).toBe(403)
+    })
+  }
 })

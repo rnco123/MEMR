@@ -45,6 +45,7 @@ const ADMIN_PAGES = [
   '/admin/patients-history',
   '/admin/pharmacies',
   '/admin/prescriptions',
+  '/admin/qr',
   '/admin/release-logs',
   '/admin/services',
   '/admin/signups',
@@ -69,6 +70,7 @@ const ADMIN_APIS = [
   '/api/admin/tenants',
   '/api/admin/patients-history',
   '/api/admin/flowboard',
+  '/api/admin/qr',
 ]
 
 const MANAGE_APIS = [

@@ -7,11 +7,14 @@
  * - "Prescriptions & Pharmacy" section heading in Details tab
  * - Add button text: "+ Add a new medicine"
  * - Pharmacy label: "PHARMACY", Edit button: "Edit pharmacy"
+ * - Row controls: icon buttons labelled "Edit" / "Remove"; edit saves via "Save prescription"
+ * - Remove is a soft delete (status → cancelled); cancelled rows drop out of the list
+ * - Once sent to the pharmacy (GET returns released: true) nothing can be changed
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Response } from '@playwright/test'
 import { signIn as adaptiveSignIn } from './helpers/sign-in'
-import { hasCredentials } from './helpers/auth'
+import { hasCredentials, requireRole, signInAs } from './helpers/auth'
 import { createDoctorEncounter } from './helpers/encounters'
 import { isShown } from './helpers/wait'
 
@@ -154,6 +157,62 @@ async function openEncounterWithPrescriptions(page: Page, role: 'doctor' | 'nurs
   return target.encounter_id!
 }
 
+const RX_LIST = /\/api\/encounters\/\d+\/prescriptions$/
+const RX_ITEM = /\/api\/encounters\/\d+\/prescriptions\/\d+$/
+
+function isRxCall(r: Response, path: RegExp, method: string) {
+  return path.test(new URL(r.url()).pathname) && r.request().method() === method
+}
+
+/** A saved (display or edit) prescription row in the open encounter modal. */
+function rxRow(page: Page, medication: string) {
+  return page.getByTestId('encounter-detail-modal').locator('tbody tr').filter({ hasText: medication })
+}
+
+/** Adds one medicine through the panel; returns the encounter and new prescription ids. */
+async function addPrescription(page: Page, medication: string) {
+  await page.getByRole('button', { name: /Add a new medicine/i }).click()
+  await page.getByPlaceholder('Start typing medication name').first().fill(medication)
+
+  const created = page.waitForResponse(r => isRxCall(r, RX_LIST, 'POST'), { timeout: 30000 })
+  await page.getByRole('button', { name: /^Save \d+ prescription/i }).click()
+  const res = await created
+  expect(res.ok(), `Add failed: ${res.status()}`).toBeTruthy()
+
+  const json = (await res.json()) as { data?: { id?: number } }
+  expect(json.data?.id, 'POST returned no prescription id').toBeTruthy()
+  await expect(rxRow(page, medication)).toBeVisible({ timeout: 10000 })
+
+  const encounterId = Number(new URL(res.url()).pathname.split('/')[3])
+  return { encounterId, rxId: json.data!.id! }
+}
+
+async function editPrescription(page: Page, from: string, to: string) {
+  await rxRow(page, from).getByRole('button', { name: 'Edit', exact: true }).click()
+
+  const input = page.locator('input[id^="edit-"][id$="-med"]')
+  await expect(input).toHaveValue(from, { timeout: 10000 })
+  await input.fill(to)
+
+  const patched = page.waitForResponse(r => isRxCall(r, RX_ITEM, 'PATCH'), { timeout: 30000 })
+  await page.getByRole('button', { name: 'Save prescription', exact: true }).click()
+  const res = await patched
+  expect(res.ok(), `Edit failed: ${res.status()}`).toBeTruthy()
+  expect(res.request().postDataJSON()).toMatchObject({ medication_name: to })
+
+  await expect(rxRow(page, to)).toBeVisible({ timeout: 10000 })
+  await expect(rxRow(page, from)).toHaveCount(0)
+}
+
+async function removePrescription(page: Page, medication: string) {
+  page.once('dialog', d => void d.accept())
+  const deleted = page.waitForResponse(r => isRxCall(r, RX_ITEM, 'DELETE'), { timeout: 30000 })
+  await rxRow(page, medication).getByRole('button', { name: 'Remove', exact: true }).click()
+  const res = await deleted
+  expect(res.ok(), `Remove failed: ${res.status()}`).toBeTruthy()
+  await expect(rxRow(page, medication)).toHaveCount(0, { timeout: 10000 })
+}
+
 test.describe('Prescriptions & Pharmacy', () => {
   test.setTimeout(300000)
 
@@ -264,6 +323,87 @@ test.describe('Prescriptions & Pharmacy', () => {
     const deleteResponse = await deleteResponsePromise
     expect(deleteResponse.ok(), `Delete failed: ${deleteResponse.status()}`).toBeTruthy()
     console.log('✓ Prescription deleted successfully')
+  })
+
+  // ── Doctor edits a saved prescription ─────────────────────────────────────
+  test('doctor can edit a saved prescription', async ({ page }) => {
+    requireRole('doctor')
+
+    await signInAsDoctor(page)
+    const encounterId = await openEncounterWithPrescriptions(page, 'doctor')
+    test.skip(!encounterId, 'No active encounter for the doctor.')
+
+    const stamp = Date.now()
+    const original = `Lisinopril E2E ${stamp}`
+    const edited = `Losartan E2E ${stamp}`
+
+    const { encounterId: rxEncounter, rxId } = await addPrescription(page, original)
+    await editPrescription(page, original, edited)
+
+    // The edit is persisted, not just shown.
+    const list = await page.request.get(`/api/encounters/${rxEncounter}/prescriptions`)
+    const { data } = (await list.json()) as { data: Array<{ id: number; medication_name: string }> }
+    expect(data.find(r => r.id === rxId)?.medication_name).toBe(edited)
+
+    await removePrescription(page, edited)
+  })
+
+  // ── Nurse adds, edits and removes ─────────────────────────────────────────
+  test('nurse can add, edit and remove a prescription', async ({ page }) => {
+    requireRole('nurse')
+
+    await signInAsNurse(page)
+    const encounterId = await openEncounterWithPrescriptions(page, 'nurse')
+    test.skip(!encounterId, 'No active encounter for the nurse.')
+
+    const stamp = Date.now()
+    const original = `Metformin E2E ${stamp}`
+    const edited = `Glipizide E2E ${stamp}`
+
+    const { encounterId: rxEncounter, rxId } = await addPrescription(page, original)
+    await editPrescription(page, original, edited)
+    await removePrescription(page, edited)
+
+    // Remove is a soft delete: the row is cancelled and drops out of the list.
+    const list = await page.request.get(`/api/encounters/${rxEncounter}/prescriptions`)
+    expect(list.ok()).toBeTruthy()
+    const { data } = (await list.json()) as { data: Array<{ id: number }> }
+    expect(data.map(r => r.id)).not.toContain(rxId)
+  })
+
+  // ── Sent to pharmacy locks the list ───────────────────────────────────────
+  // Sending for real queues the encounter for admins, so the list response is
+  // marked released instead once a prescription exists.
+  test('prescriptions sent to the pharmacy cannot be edited or removed (mocked)', async ({ page }) => {
+    requireRole('doctor')
+
+    let released = false
+    await page.route(RX_LIST, async route => {
+      if (route.request().method() !== 'GET' || !released) return route.fallback()
+      const res = await route.fetch()
+      const json = await res.json()
+      await route.fulfill({ response: res, json: { ...json, released: true } })
+    })
+
+    await signInAsDoctor(page)
+    const encounterId = await openEncounterWithPrescriptions(page, 'doctor')
+    test.skip(!encounterId, 'No active encounter for the doctor.')
+
+    const medication = `Atorvastatin E2E ${Date.now()}`
+    released = true // the panel reloads the list right after saving
+    const { encounterId: rxEncounter, rxId } = await addPrescription(page, medication)
+
+    await expect(page.getByText('Prescriptions were sent to the pharmacy and cannot be changed.')).toBeVisible({
+      timeout: 10000,
+    })
+    const row = rxRow(page, medication)
+    await expect(row.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0)
+    await expect(row.getByRole('button', { name: 'Remove', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /Add a new medicine/i })).toHaveCount(0)
+
+    // Clean up through the API (the real encounter was never sent).
+    const res = await page.request.delete(`/api/encounters/${rxEncounter}/prescriptions/${rxId}`)
+    expect(res.ok(), `Cleanup failed: ${res.status()}`).toBeTruthy()
   })
 
   // ── Nurse pharmacy management ─────────────────────────────────────────────
@@ -408,4 +548,23 @@ test.describe('Prescriptions & Pharmacy', () => {
     await expect(addMedicineBtn).not.toBeVisible({ timeout: 5000 })
     console.log('✓ "+ Add a new medicine" correctly hidden on completed encounter')
   })
+})
+
+// Admins see prescriptions read-only; managers never reach encounters. The role
+// check runs before the encounter lookup, so placeholder ids are enough.
+test.describe('Prescriptions — who cannot change them', () => {
+  test.setTimeout(120000)
+
+  for (const role of ['admin', 'manager'] as const) {
+    test(`${role} cannot edit or remove an encounter prescription`, async ({ page }) => {
+      await signInAs(page, role)
+      const url = '/api/encounters/1/prescriptions/1'
+
+      const patch = await page.request.patch(url, { data: { medication_name: 'Not allowed' } })
+      expect(patch.status(), `PATCH as ${role}`).toBe(403)
+
+      const del = await page.request.delete(url)
+      expect(del.status(), `DELETE as ${role}`).toBe(403)
+    })
+  }
 })
