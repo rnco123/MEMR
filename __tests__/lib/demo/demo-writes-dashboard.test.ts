@@ -168,7 +168,8 @@ describe('demo writes from the doctor and nurse lists', () => {
     expect(reply.status).toBe(201)
 
     const list = (await call('GET', '/api/support/tickets')).body.tickets as Array<{ id: string }>
-    expect(list[0]!.id).toBe(ticket.id)
+    // Sample tickets can be stamped later today than "now", so check membership, not position.
+    expect(list.map((t) => t.id)).toContain(ticket.id)
     const thread = (await call('GET', `/api/support/tickets/${ticket.id}`)).body.ticket
     expect(thread.messages.map((m: { content: string }) => m.content)).toEqual(['The front desk printer is offline.', 'It is back now.'])
   })

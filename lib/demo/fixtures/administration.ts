@@ -1154,6 +1154,15 @@ export const ADMINISTRATION_DEMO_ROUTES: DemoRoute[] = [
     }),
   },
   { path: /^\/api\/admin\/services$/, respond: () => ({ data: allServices() }) },
+  {
+    // The services a clinic offers (staff screens): the location's configuration, else every active service.
+    path: /^\/api\/locations\/(\d+)\/services$/,
+    respond: ({ params }) => {
+      const config = configurationRows().find((c) => c.location_id === Number(params[0]))
+      const offered = allServices().filter((s) => !config || config.service_ids.includes(s.id))
+      return { services: offered.map(({ id, title_en, title_es }) => ({ id, title_en, title_es })) }
+    },
+  },
   { path: /^\/api\/pharmacies$/, respond: ({ url }) => listPharmacies(url) },
   {
     path: /^\/api\/admin\/forms$/,

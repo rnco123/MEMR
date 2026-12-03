@@ -22,6 +22,7 @@ const ADMIN_READS = [
   '/api/admin/tenants',
   '/api/admin/configurations',
   '/api/services',
+  '/api/locations/9101/services',
   '/api/admin/services',
   '/api/pharmacies',
   '/api/admin/forms?tenant_id=901',
