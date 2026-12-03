@@ -24,7 +24,7 @@ import {
   type DemoStaff,
 } from '@/lib/demo/fixtures/base'
 
-const SERVICE_TITLE_ES: Record<number, string> = {
+export const SERVICE_TITLE_ES: Record<number, string> = {
   9201: 'Examen médico de inmigración (I-693)',
   9202: 'Consulta de atención primaria',
   9203: 'Consulta por telemedicina',
@@ -51,7 +51,7 @@ function serviceFor(patient: DemoPatient, n: number) {
   return DEMO_SERVICES[1 + ((index + n) % 3)]!
 }
 
-type Visit = {
+export type Visit = {
   appointmentId: number
   encounterId: number | null
   patient: DemoPatient
@@ -99,25 +99,25 @@ const TODAY_STATUSES: EncounterStatus[] = [
 ]
 
 /** Today's board plus two visits left open from yesterday. */
-const ACTIVE_VISITS: Visit[] = [
+export const ACTIVE_VISITS: Visit[] = [
   ...TODAY_STATUSES.map((status, i) => visit(DEMO_PATIENTS[i]!, 0, 8 + Math.floor(i / 2), (i % 2) * 30, status, i)),
   visit(DEMO_PATIENTS[10]!, -1, 15, 30, 'final_review', 1),
   visit(DEMO_PATIENTS[11]!, -1, 16, 0, 'consultation_concluded', 0),
 ]
 
 /** Completed history: one to four visits per patient over the last four months. */
-const PAST_VISITS: Visit[] = DEMO_PATIENTS.flatMap((patient, i) =>
+export const PAST_VISITS: Visit[] = DEMO_PATIENTS.flatMap((patient, i) =>
   Array.from({ length: (i % 4) + 1 }, (_, n) =>
     visit(patient, -(2 + ((i * 3 + n * 29) % 118)), 8 + ((i + n) % 9), ((i + n) % 4) * 15, 'completed', n)
   )
 )
 
 /** Booked ahead: appear on the Appointments page, not on the board. */
-const FUTURE_VISITS: Visit[] = DEMO_PATIENTS.slice(12, 20).map((patient, i) =>
+export const FUTURE_VISITS: Visit[] = DEMO_PATIENTS.slice(12, 20).map((patient, i) =>
   visit(patient, 1 + ((i * 3) % 21), 9 + (i % 7), (i % 2) * 30, null, i)
 )
 
-function flowboardRow(v: Visit): FlowboardRow {
+export function flowboardRow(v: Visit): FlowboardRow {
   const location = demoLocation(v.patient.location_id)
   const service = DEMO_SERVICES.find((s) => s.id === v.serviceId)!
   return {
@@ -153,7 +153,7 @@ function flowboardRow(v: Visit): FlowboardRow {
   }
 }
 
-const byActivityDesc = (a: { activity_at: string }, b: { activity_at: string }) => b.activity_at.localeCompare(a.activity_at)
+export const byActivityDesc = (a: { activity_at: string }, b: { activity_at: string }) => b.activity_at.localeCompare(a.activity_at)
 
 function locationFilter(url: URL): Set<number> | null {
   const ids = [...url.searchParams.getAll('location_id'), ...(url.searchParams.get('location_ids')?.split(',') ?? [])]
@@ -165,13 +165,13 @@ function locationFilter(url: URL): Set<number> | null {
 // ── Prescription queue ──────────────────────────────────────────────────────
 
 /** Same IDs and names as the Pharmacies page fixture in administration.ts. */
-const DEMO_PHARMACIES = [
+export const DEMO_PHARMACIES = [
   { id: 9601, name: 'Midtown Community Pharmacy', address: '1310 Elm St, Houston, TX 77002', phone: '(713) 555-0141', email: 'rx@midtownpharmacy.example.com' },
   { id: 9602, name: 'Heights Family Drug', address: '601 W 19th St, Houston, TX 77008', phone: '(713) 555-0142', email: 'orders@heightsdrug.example.com' },
   { id: 9604, name: 'Clear Lake Apothecary', address: '1020 NASA Pkwy, Houston, TX 77058', phone: '(281) 555-0144', email: 'refills@clearlakerx.example.com' },
 ]
 
-const MEDICATIONS = [
+export const MEDICATIONS = [
   { name: 'Amoxicillin', strength: '500 mg', sig: 'Take 1 capsule by mouth three times daily for 10 days', qty: '30', refills: 0 },
   { name: 'Lisinopril', strength: '10 mg', sig: 'Take 1 tablet by mouth once daily', qty: '90', refills: 3 },
   { name: 'Metformin', strength: '500 mg', sig: 'Take 1 tablet by mouth twice daily with meals', qty: '180', refills: 3 },
@@ -185,7 +185,7 @@ const pharmacyFor = (locationId: number) =>
   DEMO_PHARMACIES[locationId === 9103 ? 2 : locationId === 9102 ? 1 : 0]!
 
 /** The 14 most recent finished visits were released to the queue; the 8 newest are still pending. */
-const QUEUE_ROWS: AdminPrescriptionReadyRow[] = (() => {
+export const QUEUE_ROWS: AdminPrescriptionReadyRow[] = (() => {
   const released = [...PAST_VISITS].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 14)
   let id = 98001
   let rxId = 99001
@@ -256,7 +256,7 @@ function prescriptionQueue(url: URL) {
 
 // ── Overview stats ──────────────────────────────────────────────────────────
 
-const ADMIN_NAME = 'Jordan Avery'
+export const ADMIN_NAME = 'Jordan Avery'
 
 function adminStats() {
   const physicians = DEMO_STAFF.filter((s) => s.role !== 'nurse').length
@@ -361,7 +361,7 @@ const I693_PLAN: Array<{ status: ImmigrationWorkflowStatus; missing: string[]; f
   { status: 'delivered', missing: [], form: 'exported' },
 ]
 
-function i693Cases(url: URL) {
+export function i693Cases(url: URL) {
   const immigrationVisits = [...ACTIVE_VISITS, ...PAST_VISITS]
     .filter((v) => v.serviceId === 9201 && v.encounterId != null)
     .sort((a, b) => b.date.localeCompare(a.date))
@@ -414,9 +414,9 @@ function i693Cases(url: URL) {
 
 // ── Compliance (NP/PA physician review) ─────────────────────────────────────
 
-const COMPLAINTS = ['Persistent cough', 'Follow-up blood pressure', 'Seasonal allergies', 'Lower back pain', 'Annual physical', 'Sore throat', 'Medication refill', 'Headache for 3 days']
+export const COMPLAINTS = ['Persistent cough', 'Follow-up blood pressure', 'Seasonal allergies', 'Lower back pain', 'Annual physical', 'Sore throat', 'Medication refill', 'Headache for 3 days']
 
-type ReviewRow = {
+export type ReviewRow = {
   id: number
   encounterId: number
   appointmentId: number
@@ -429,7 +429,7 @@ type ReviewRow = {
 }
 
 /** Every NP/PA encounter over the last ~70 days; 10% must be signed off by a physician. */
-const REVIEW_ROWS: ReviewRow[] = (() => {
+export const REVIEW_ROWS: ReviewRow[] = (() => {
   const rows: ReviewRow[] = []
   const now = new Date()
   let id = 9601
@@ -597,7 +597,7 @@ function complianceDashboard(url: URL): ComplianceDashboardResponse | Response {
   }
 }
 
-const SOAP_BY_COMPLAINT: Record<string, { assessment: string; plan: string; icd: [string, string] }> = {
+export const SOAP_BY_COMPLAINT: Record<string, { assessment: string; plan: string; icd: [string, string] }> = {
   'Persistent cough': { assessment: 'Acute bronchitis, likely viral.', plan: 'Supportive care, fluids, honey for cough. Return if fever or shortness of breath.', icd: ['J20.9', 'Acute bronchitis, unspecified'] },
   'Follow-up blood pressure': { assessment: 'Essential hypertension, improving on current regimen.', plan: 'Continue lisinopril 10 mg daily. Home BP log. Recheck in 3 months.', icd: ['I10', 'Essential (primary) hypertension'] },
   'Seasonal allergies': { assessment: 'Allergic rhinitis due to pollen.', plan: 'Cetirizine 10 mg daily. Saline rinses.', icd: ['J30.1', 'Allergic rhinitis due to pollen'] },

@@ -157,10 +157,17 @@ export async function middleware(request: NextRequest) {
     }
   }
 
+  // Demo mode viewed as the demo doctor or nurse: the admin may open the clinical
+  // screens. Every API call there is answered in the browser from fictional data
+  // (lib/demo), and the API routes still check the admin's real role.
+  const demoRole = request.cookies.get('memr_demo_role')?.value
+  const adminDemoAsStaff = userRole === UserRole.ADMIN && (demoRole === 'doctor' || demoRole === 'nurse')
+
   // Admin I-693 lives under /admin; preserve deep links from legacy /dashboard/i-693 URLs.
   if (
     isAuthenticated &&
     userRole === UserRole.ADMIN &&
+    !adminDemoAsStaff &&
     (normalizedPathname === '/dashboard/i-693' ||
       normalizedPathname.startsWith('/dashboard/i-693/'))
   ) {
@@ -170,13 +177,13 @@ export async function middleware(request: NextRequest) {
   }
 
   // Keep admin in dedicated admin UX (don't switch into doctor/nurse dashboard shell).
-  if (isAuthenticated && userRole === UserRole.ADMIN && normalizedPathname.startsWith('/dashboard')) {
+  if (isAuthenticated && userRole === UserRole.ADMIN && !adminDemoAsStaff && normalizedPathname.startsWith('/dashboard')) {
     const redirectUrl = request.nextUrl.clone()
     redirectUrl.pathname = '/admin'
     return NextResponse.redirect(redirectUrl)
   }
 
-  if (isAuthenticated && userRole === UserRole.ADMIN && normalizedPathname.startsWith('/patient-file/')) {
+  if (isAuthenticated && userRole === UserRole.ADMIN && !adminDemoAsStaff && normalizedPathname.startsWith('/patient-file/')) {
     const redirectUrl = request.nextUrl.clone()
     redirectUrl.pathname = normalizedPathname.replace('/patient-file/', '/admin/patient-file/')
     return NextResponse.redirect(redirectUrl)

@@ -1,7 +1,7 @@
 /**
  * @jest-environment node
  */
-// Node provides fetch's Request/Response (jsdom does not); `window` is a small stub.
+// Node provides fetch's Request/Response (jsdom does not); `window` and `document` are small stubs.
 jest.mock('@/lib/demo/fixtures', () => ({
   DEMO_ROUTES: [
     { path: /^\/api\/admin\/things$/, respond: () => ({ data: [{ id: 1 }] }) },
@@ -20,23 +20,30 @@ const fakeWindow = {
     removeItem: (k: string) => void storage.delete(k),
     clear: () => storage.clear(),
   },
-  location: { origin: 'http://localhost', pathname: '/admin/users' },
+  sessionStorage: { removeItem: jest.fn() },
+  location: { origin: 'http://localhost', pathname: '/admin/users', assign: jest.fn(), reload: jest.fn() },
   fetch: realFetch as unknown as typeof fetch,
 }
-;(globalThis as unknown as { window: typeof fakeWindow }).window = fakeWindow
+const fakeDocument = { cookie: '' }
+Object.assign(globalThis, { window: fakeWindow, document: fakeDocument })
 
 const goTo = (pathname: string) => {
   fakeWindow.location.pathname = pathname
 }
 
-/** Loads the module fresh, with demo mode on or off in storage. */
-function load(on: boolean) {
+type Modules = typeof import('@/lib/demo/demo-mode') & typeof import('@/lib/demo/answer')
+
+/** Loads the modules fresh, with demo mode on (as a role) or off in storage. */
+function load(on: boolean, role: 'admin' | 'doctor' | 'nurse' = 'admin'): Modules {
   storage.clear()
-  if (on) storage.set('memr.admin-demo-mode', '1')
+  if (on) {
+    storage.set('memr.admin-demo-mode', '1')
+    storage.set('memr.demo-role', role)
+  }
   fakeWindow.fetch = realFetch as unknown as typeof fetch
-  let mod!: typeof import('@/lib/demo/demo-mode')
+  let mod!: Modules
   jest.isolateModules(() => {
-    mod = require('@/lib/demo/demo-mode')
+    mod = { ...require('@/lib/demo/demo-mode'), ...require('@/lib/demo/answer') }
   })
   return mod
 }
@@ -76,9 +83,52 @@ describe('answerDemoRequest', () => {
     for (const path of ['/api/auth/login', '/api/me/profile', '/api/me', '/api/chat/users', '/api/audit']) {
       expect(answerDemoRequest('POST', url(path), null)).toBeNull()
     }
+    expect(answerDemoRequest('GET', url('/api/me/profile'), null)).toBeNull()
     expect(answerDemoRequest('GET', url('/api/audit-logs'), null)).not.toBeNull()
-    // The admin's location list comes from the fixtures so filters show demo clinics.
+    // The location list comes from the fixtures so filters show demo clinics.
     expect(answerDemoRequest('GET', url('/api/me/locations'), null)).not.toBeNull()
+  })
+})
+
+describe('demo roles', () => {
+  it('signs in as the demo doctor: the profile the app reads its role from is fictional', async () => {
+    const { answerDemoRequest, getDemoRole } = load(true, 'doctor')
+    expect(getDemoRole()).toBe('doctor')
+    const res = answerDemoRequest('GET', url('/api/me/profile'), null)!
+    expect(await res.json()).toMatchObject({ role: 'doctor', full_name: 'Dr. Elena Ruiz', email: expect.stringMatching(/example\.com$/) })
+    expect(answerDemoRequest('PATCH', url('/api/me/profile'), { full_name: 'x' })!.status).toBe(403)
+  })
+
+  it('signs in as the demo nurse', async () => {
+    const { answerDemoRequest } = load(true, 'nurse')
+    const res = answerDemoRequest('GET', url('/api/me/profile'), null)!
+    expect(await res.json()).toMatchObject({ role: 'nurse', full_name: 'Carmen Ortiz, RN' })
+  })
+
+  it('treats an unknown stored role as the admin', () => {
+    storage.set('memr.demo-role', 'superuser')
+    const { getDemoRole } = load(true)
+    storage.set('memr.demo-role', 'superuser')
+    expect(getDemoRole()).toBe('admin')
+  })
+
+  it('choosing a role sets the middleware cookie and opens that role\'s home page', () => {
+    const { setDemoMode } = load(false)
+    setDemoMode(true, 'nurse')
+    expect(storage.get('memr.demo-role')).toBe('nurse')
+    expect(fakeDocument.cookie).toMatch(/^memr_demo_role=nurse;/)
+    expect(fakeWindow.location.assign).toHaveBeenLastCalledWith('/dashboard')
+
+    setDemoMode(false)
+    expect(storage.has('memr.admin-demo-mode')).toBe(false)
+    expect(fakeDocument.cookie).toMatch(/^memr_demo_role=; .*Max-Age=0/)
+    expect(fakeWindow.location.assign).toHaveBeenLastCalledWith('/admin')
+  })
+
+  it('does not set the cookie for the admin role', () => {
+    const { setDemoMode } = load(false)
+    setDemoMode(true, 'admin')
+    expect(fakeDocument.cookie).toMatch(/Max-Age=0/)
   })
 })
 
@@ -95,6 +145,15 @@ describe('fetch interception', () => {
     expect(realFetch).not.toHaveBeenCalled()
   })
 
+  it('answers calls from the doctor and nurse screens too', async () => {
+    load(true, 'doctor')
+    for (const page of ['/dashboard', '/dashboard/flowboard', '/patient-file/95001']) {
+      goTo(page)
+      await fakeWindow.fetch('/api/admin/things')
+    }
+    expect(realFetch).not.toHaveBeenCalled()
+  })
+
   it('reads the JSON body of a write', async () => {
     load(true)
     const res = await fakeWindow.fetch('/api/admin/things/1', { method: 'PATCH', body: JSON.stringify({ name: 'x' }) })
@@ -102,9 +161,9 @@ describe('fetch interception', () => {
     expect(realFetch).not.toHaveBeenCalled()
   })
 
-  it('leaves requests alone outside /admin and off-origin', async () => {
+  it('leaves requests alone outside the app pages and off-origin', async () => {
     load(true)
-    goTo('/dashboard')
+    goTo('/login')
     await fakeWindow.fetch('/api/admin/things')
     goTo('/admin')
     await fakeWindow.fetch('https://example.supabase.co/rest/v1/patients')

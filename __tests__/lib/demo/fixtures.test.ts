@@ -1,7 +1,7 @@
 /**
  * @jest-environment node
  */
-import { answerDemoRequest } from '@/lib/demo/demo-mode'
+import { answerDemoRequest } from '@/lib/demo/answer'
 
 /** Every read an admin page makes on load in demo mode. */
 const ADMIN_READS = [

@@ -346,7 +346,7 @@ function listAudit(url: URL) {
 
 // ── Pharmacies ───────────────────────────────────────────────────────────────
 
-const PHARMACIES = [
+export const PHARMACIES = [
   ['Midtown Community Pharmacy', '1310 Elm St, Houston, TX 77002', '(713) 555-0141', 'rx@midtownpharmacy.example.com'],
   ['Heights Family Drug', '601 W 19th St, Houston, TX 77008', '(713) 555-0142', 'orders@heightsdrug.example.com'],
   ['Bayou Care Pharmacy', '2200 Bay Area Blvd, Houston, TX 77058', '(281) 555-0143', null],

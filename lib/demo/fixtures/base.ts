@@ -104,3 +104,9 @@ export function demoPage<T>(rows: T[], url: URL, defaultLimit = 50) {
   const limit = Math.max(1, Number(url.searchParams.get('limit')) || defaultLimit)
   return { page, limit, total: rows.length, rows: rows.slice((page - 1) * limit, page * limit) }
 }
+
+/** The staff member each demo role signs in as (Dr. Elena Ruiz, Carmen Ortiz RN). */
+export const DEMO_ROLE_STAFF_UID = {
+  doctor: '00000000-0000-4000-8000-000000000a01',
+  nurse: '00000000-0000-4000-8000-000000000a04',
+} as const

@@ -12,6 +12,7 @@ import { ReportBugFab } from "@/components/support/ReportBugFab";
 import { IdleLogoutGuard } from "@/components/IdleLogoutGuard";
 import { PostHogPageview } from "@/components/analytics/PostHogPageview";
 import { MaintenanceTicker } from "@/components/MaintenanceTicker";
+import { DemoBanner } from "@/components/demo/DemoBanner";
 // Import Sentry client-side configuration
 import "../sentry.client.config";
 
@@ -53,6 +54,7 @@ export default function RootLayout({
           <I18nProvider>
             <AuthProvider>
               <UserProfileProvider>
+                <DemoBanner />
                 {children}
                 <ReportBugFab />
                 <IdleLogoutGuard />

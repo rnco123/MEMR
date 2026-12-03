@@ -1,26 +1,31 @@
 'use client'
 
-import { DEMO_ROUTES } from '@/lib/demo/fixtures'
-
 /**
- * Admin demo mode: admin pages run against a fictional clinic instead of real data.
+ * Demo mode: the app runs against a fictional clinic instead of real data.
  *
- * While on, every /api request made from an /admin page is answered here:
- * reads come from the fixtures in lib/demo/fixtures, writes are refused, and any
- * read without a fixture is refused too, so real records can never appear. Sign-in,
- * the admin's own profile, staff chat and the audit trail still reach the server.
+ * An admin turns it on from the Demo tab and can then view the app as the admin,
+ * a demo doctor or a demo nurse. While it is on, every /api request made from an
+ * app page is answered in the browser (see lib/demo/answer.ts): reads come from
+ * the fixtures in lib/demo/fixtures, writes are refused, and any read without a
+ * fixture is refused too, so real records can never appear.
  *
- * The switch lives in this browser only and turning it on or off reloads the page,
- * so the interceptor is in place before any page fetches.
+ * The switch lives in this browser only. A cookie tells the middleware to let
+ * the admin open the doctor and nurse screens while a demo role is chosen.
+ * Changing it reloads the page, so the interceptor is in place before any fetch.
  */
+
+export type DemoRole = 'admin' | 'doctor' | 'nurse'
 
 const STORAGE_KEY = 'memr.admin-demo-mode'
+const ROLE_KEY = 'memr.demo-role'
+/** Read by middleware.ts: lets an admin open /dashboard and /patient-file as a demo role. */
+export const DEMO_ROLE_COOKIE = 'memr_demo_role'
 
-/**
- * Requests that keep going to the server in demo mode. /api/me/locations is
- * answered from the fixtures so location filters list the demo clinics.
- */
-const PASS_THROUGH = [/^\/api\/auth\//, /^\/api\/me(\/(?!locations$)|$)/, /^\/api\/chat\//, /^\/api\/avatars(\/|$)/, /^\/api\/audit$/, /^\/api\/health$/]
+/** Page caches that would otherwise carry real rows into demo mode, or demo rows out of it. */
+const SESSION_CACHES = ['future_appointments_list']
+
+/** Pages whose API calls are answered from the fixtures while demo mode is on. */
+const DEMO_PAGES = [/^\/admin(\/|$)/, /^\/dashboard(\/|$)/, /^\/patient-file(\/|$)/]
 
 export const DEMO_WRITE_BLOCKED = 'Demo mode: changes are turned off.'
 export const DEMO_NOT_AVAILABLE = 'Not available in demo mode.'
@@ -48,22 +53,45 @@ export function isDemoModeOn(): boolean {
   }
 }
 
-/** Page caches that would otherwise carry real rows into demo mode, or demo rows out of it. */
-const SESSION_CACHES = ['future_appointments_list']
-
-export function setDemoMode(on: boolean) {
+export function getDemoRole(): DemoRole {
+  if (typeof window === 'undefined') return 'admin'
   try {
-    if (on) window.localStorage.setItem(STORAGE_KEY, '1')
-    else window.localStorage.removeItem(STORAGE_KEY)
+    const role = window.localStorage.getItem(ROLE_KEY)
+    return role === 'doctor' || role === 'nurse' ? role : 'admin'
+  } catch {
+    return 'admin'
+  }
+}
+
+function setRoleCookie(role: DemoRole | null) {
+  if (typeof document === 'undefined') return
+  document.cookie =
+    role && role !== 'admin'
+      ? `${DEMO_ROLE_COOKIE}=${role}; Path=/; Max-Age=43200; SameSite=Lax`
+      : `${DEMO_ROLE_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
+}
+
+/**
+ * Turns demo mode on as `role`, or off when `on` is false, then opens that role's
+ * home page (the admin overview when leaving demo mode).
+ */
+export function setDemoMode(on: boolean, role: DemoRole = 'admin') {
+  try {
+    if (on) {
+      window.localStorage.setItem(STORAGE_KEY, '1')
+      window.localStorage.setItem(ROLE_KEY, role)
+    } else {
+      window.localStorage.removeItem(STORAGE_KEY)
+      window.localStorage.removeItem(ROLE_KEY)
+    }
     for (const key of SESSION_CACHES) window.sessionStorage.removeItem(key)
   } catch {
     /* storage blocked: the switch simply does not stick */
   }
-  window.location.reload()
-}
-
-function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+  setRoleCookie(on ? role : null)
+  const home = on && role !== 'admin' ? '/dashboard' : '/admin'
+  if (window.location.pathname === home) window.location.reload()
+  else window.location.assign(home)
 }
 
 function parseBody(body: BodyInit | null | undefined): unknown {
@@ -75,20 +103,7 @@ function parseBody(body: BodyInit | null | undefined): unknown {
   }
 }
 
-/** Answers one admin API request from the fixtures; null means "send it to the server". */
-export function answerDemoRequest(method: string, url: URL, body: unknown): Response | null {
-  if (PASS_THROUGH.some((re) => re.test(url.pathname))) return null
-
-  for (const route of DEMO_ROUTES) {
-    if ((route.method ?? 'GET') !== method) continue
-    const match = route.path.exec(url.pathname)
-    if (!match) continue
-    const result = route.respond({ method, url, params: match.slice(1), body })
-    return result instanceof Response ? result : json(result)
-  }
-
-  return json({ error: method === 'GET' ? DEMO_NOT_AVAILABLE : DEMO_WRITE_BLOCKED, code: 'DEMO_MODE' }, 403)
-}
+type DemoWindow = Window & { __demoRefused?: string[] }
 
 let installed = false
 
@@ -98,17 +113,26 @@ function installDemoFetch() {
   const realFetch = window.fetch.bind(window)
 
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-    const request = input instanceof Request ? input : null
+    const request = typeof Request !== 'undefined' && input instanceof Request ? input : null
     const url = new URL(request?.url ?? String(input), window.location.origin)
-    const onAdminPage = window.location.pathname.startsWith('/admin')
-    if (!onAdminPage || url.origin !== window.location.origin || !url.pathname.startsWith('/api/')) {
+    const onDemoPage = DEMO_PAGES.some((re) => re.test(window.location.pathname))
+    if (!onDemoPage || url.origin !== window.location.origin || !url.pathname.startsWith('/api/')) {
       return realFetch(input, init)
     }
 
     const method = (init?.method ?? request?.method ?? 'GET').toUpperCase()
     const body = init?.body !== undefined ? parseBody(init.body) : request ? await request.clone().json().catch(() => null) : null
-    return answerDemoRequest(method, url, body) ?? realFetch(input, init)
+    // Loaded on first use so the fixtures never ship to browsers that are not in demo mode.
+    const { answerDemoRequest } = await import('@/lib/demo/answer')
+    const answer = answerDemoRequest(method, url, body)
+    if (answer?.status === 403 && method === 'GET') {
+      // Reads a page wanted but the demo has no data for; read by the e2e demo test.
+      const refused = ((window as DemoWindow).__demoRefused ??= [])
+      refused.push(url.pathname)
+    }
+    return answer ?? realFetch(input, init)
   }
 }
 
 if (isDemoModeOn()) installDemoFetch()
+else setRoleCookie(null)
