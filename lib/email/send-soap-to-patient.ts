@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { ValidationError } from '@/lib/api-error-handler'
 import { buildSoapPatientEmail } from '@/lib/email/soap-patient-email'
 import { resolvePharmEmailDoctorAndClinic } from '@/lib/email/resolve-pharm-email-context'
+import { SOAP_EMAIL_SENDER } from '@/lib/email/config'
 import { sendEmail } from '@/lib/email/resend-client'
 import { createAdminClient } from '@/lib/supabase/admin'
 import {
@@ -10,9 +11,6 @@ import {
   type SoapNotePayload,
 } from '@/lib/soap/encounter-doctor-soap'
 import { sanitizeEmail } from '@/lib/sanitize'
-
-const SOAP_EMAIL_FROM_NAME = 'MyclinicMD Soap Service'
-const SOAP_EMAIL_FROM_EMAIL = 'emr@alerts.myclinicmd.com'
 
 function formatPatientName(row: { first_name?: string | null; last_name?: string | null }): string {
   return [row.first_name, row.last_name].filter(Boolean).join(' ').trim() || 'Patient'
@@ -112,8 +110,8 @@ export async function sendSoapNoteToPatient(input: {
     subject,
     html,
     text,
-    fromEmail: SOAP_EMAIL_FROM_EMAIL,
-    fromName: SOAP_EMAIL_FROM_NAME,
+    fromEmail: SOAP_EMAIL_SENDER.fromEmail,
+    fromName: SOAP_EMAIL_SENDER.fromName,
     replyTo: input.senderEmail?.trim() || clinic.email?.trim() || undefined,
   })
 

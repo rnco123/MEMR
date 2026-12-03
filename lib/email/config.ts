@@ -8,6 +8,12 @@ export const emailConfig = {
   fromName: getOptionalEnv('RESEND_FROM_NAME') || 'MyClinicMD',
 } as const
 
+/** Sender for SOAP notes emailed to patients; the domain must be verified in Resend. */
+export const SOAP_EMAIL_SENDER = {
+  fromName: 'MyclinicMD Soap Service',
+  fromEmail: 'emr@notify.myclinicmd.com',
+} as const
+
 export function isResendConfigured(): boolean {
   return Boolean(emailConfig.resendApiKey && emailConfig.fromEmail)
 }
