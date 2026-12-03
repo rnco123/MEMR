@@ -1,4 +1,6 @@
-import { getDemoRole, type DemoRoute } from '@/lib/demo/demo-mode'
+import { getDemoRole, type DemoRequest, type DemoRoute } from '@/lib/demo/demo-mode'
+import { added, addDemoRow, applyChanges, nextDemoId, patch, patchDemoRow, removeDemoRow } from '@/lib/demo/store'
+import type { AmendmentNoteRow } from '@/lib/soap/amendment-notes'
 import type { EncounterStatus } from '@/lib/encounter-status'
 import type { EncounterRxRow } from '@/lib/prescriptions/encounter-prescriptions'
 import type { EncounterVitalsRow } from '@/lib/vitals/save-encounter-vitals'
@@ -10,8 +12,10 @@ import { mergeI693Form, type I693FormData } from '@/lib/i693/types'
 import { IMMIGRATION_PROGRAM, type ImmigrationCaseRow } from '@/lib/immigration/types'
 import {
   DEMO_PATIENTS,
+  DEMO_ROLE_STAFF_UID,
   DEMO_SERVICES,
   DEMO_STAFF,
+  demoDate,
   demoFullName,
   demoLocation,
   demoTenant,
@@ -375,6 +379,7 @@ function patientInfo(p: DemoPatient) {
     emergency_contact_name: `${CONTACT_FIRST[i % CONTACT_FIRST.length]} ${p.last_name}`,
     emergency_contact_phone: `(713) 555-01${pad(60 + i)}`,
     emergency_contact_relationship: RELATIONS[i % RELATIONS.length],
+    ...(patch('patient_info', p.id) as Record<string, string | null> | undefined),
   }
 }
 
@@ -408,6 +413,33 @@ type DemoEncounter = {
   queue: AdminPrescriptionReadyRow[]
   /** Shown in the patient file's visit list (compliance-only encounters are not). */
   listed: boolean
+  /**
+   * The status the sample record was written for. Generated notes, vitals and
+   * prescriptions follow this, not the current status, so moving a visit forward
+   * in demo mode does not make content appear that nobody entered.
+   */
+  baseStatus: EncounterStatus
+  /** Created in demo mode: starts empty and holds only what was saved. */
+  created: boolean
+  /** Fields changed in demo mode (status, rooming checks, service, …). */
+  edits: EncounterEdits
+}
+
+/** What demo-mode writes change on an encounter row ('encounters' in the store). */
+type EncounterEdits = {
+  status?: EncounterStatus
+  doctor_id?: number | null
+  service_id?: number
+  pharmacy_id?: number | null
+  identity_verified_at?: string | null
+  prescribing_location_ack_at?: string | null
+  ma_supervision_ack_at?: string | null
+  ready_for_doctor_at?: string | null
+  ma_exam_findings?: string | null
+  consent_ack?: Record<string, string>
+  program_type?: string | null
+  rx_released?: boolean
+  updated_at?: string
 }
 
 const queueByEncounter = new Map<number, AdminPrescriptionReadyRow[]>()
@@ -439,6 +471,9 @@ function fromVisit(v: Visit): DemoEncounter {
     complaint: complaintFor(id, v.serviceId, queue),
     queue,
     listed: true,
+    baseStatus: v.status!,
+    created: false,
+    edits: {},
   }
 }
 
@@ -467,6 +502,9 @@ function encounters() {
       complaint: CLINICAL[r.complaint] ? r.complaint : ROTATION[0]!,
       queue: [],
       listed: false,
+      baseStatus: 'completed',
+      created: false,
+      edits: {},
     })
   }
 
@@ -483,7 +521,84 @@ function encounters() {
   return cache
 }
 
-const findEncounter = (id: number) => encounters().byId.get(id)
+/**
+ * An encounter created in demo mode (by the walk-in / add-encounter / move-to-
+ * flowboard fixtures), stored as 'encounters' rows in lib/demo/store.ts.
+ */
+type StoredEncounter = {
+  id: number
+  patient_id: number
+  appointment_id?: number | null
+  location_id?: number | null
+  doctor_id?: number | null
+  service_id?: number | null
+  status?: EncounterStatus | null
+  chief_complaint?: string | null
+  reason?: string | null
+  appointment_date?: string | null
+  appointment_time?: string | null
+  created_at?: string | null
+  updated_at?: string | null
+}
+
+function createdEncounter(id: number): DemoEncounter | undefined {
+  const row = added<StoredEncounter>('encounters').find((r) => Number(r.id) === id)
+  if (!row) return undefined
+  const patient = findPatient(Number(row.patient_id))
+  if (!patient) return undefined
+  const bookedAt = row.created_at ?? new Date().toISOString()
+  // Stored timestamps are UTC; the clinic runs on Central time (see demoTimestamp).
+  const local = new Date(new Date(bookedAt).getTime() - 6 * 3600000).toISOString()
+  return {
+    id,
+    appointmentId: Number(row.appointment_id ?? 800000 + id),
+    patient: row.location_id ? { ...patient, location_id: Number(row.location_id) } : patient,
+    provider: row.doctor_id != null ? DEMO_STAFF.find((s) => s.doctor_id === Number(row.doctor_id)) ?? null : null,
+    nurse: nurseFor(Number(row.location_id ?? patient.location_id)),
+    status: row.status ?? 'appointment_initiated',
+    date: row.appointment_date ?? (row.created_at ? local.slice(0, 10) : demoDate()),
+    time: row.appointment_time ?? `${local.slice(11, 16)}:00`,
+    serviceId: Number(row.service_id ?? 9202),
+    bookedAt,
+    updatedAt: row.updated_at ?? bookedAt,
+    complaint: row.chief_complaint?.trim() || row.reason?.trim() || 'Office visit',
+    queue: [],
+    listed: true,
+    baseStatus: 'appointment_initiated',
+    created: true,
+    edits: {},
+  }
+}
+
+/** Applies demo-mode edits (status, doctor, service, patient details) to an encounter. */
+function withEdits(e: DemoEncounter): DemoEncounter {
+  const edits = (patch('encounters', e.id) ?? {}) as EncounterEdits
+  const patient = findPatient(e.patient.id)
+  const provider =
+    edits.doctor_id !== undefined ? (edits.doctor_id == null ? null : DEMO_STAFF.find((s) => s.doctor_id === edits.doctor_id) ?? e.provider) : e.provider
+  return {
+    ...e,
+    patient: patient ? { ...patient, location_id: e.patient.location_id } : e.patient,
+    provider,
+    status: edits.status ?? e.status,
+    serviceId: edits.service_id ?? e.serviceId,
+    updatedAt: edits.updated_at ?? e.updatedAt,
+    edits,
+  }
+}
+
+function findEncounter(id: number): DemoEncounter | undefined {
+  const e = encounters().byId.get(id) ?? createdEncounter(id)
+  return e && withEdits(e)
+}
+
+/** Every encounter, sample and demo-created, with demo-mode edits applied. */
+function allEncounters(): DemoEncounter[] {
+  const created = added<StoredEncounter>('encounters')
+    .map((r) => createdEncounter(Number(r.id)))
+    .filter((e): e is DemoEncounter => e != null)
+  return [...encounters().byId.values(), ...created].map(withEdits)
+}
 const isImmigration = (e: DemoEncounter) => e.serviceId === 9201
 const encounterCode = (e: DemoEncounter) => `ENC-${e.appointmentId}-${e.id}`
 const pattern = (e: DemoEncounter) => CLINICAL[e.complaint] ?? CLINICAL[ROTATION[0]!]!
@@ -505,8 +620,11 @@ function rights(e: DemoEncounter) {
 
 // ── Sections ────────────────────────────────────────────────────────────────
 
+/** Vitals saved in demo mode win; otherwise the sample visit's own reading. */
 function vitalsFor(e: DemoEncounter): EncounterVitalsRow | null {
-  if (!reached(e.status, 'vitals_assessed')) return null
+  const saved = patch('vitals', e.id) as EncounterVitalsRow | undefined
+  if (saved) return saved
+  if (e.created || !reached(e.baseStatus, 'vitals_assessed')) return null
   const i = patientIndex(e.patient)
   const p = pattern(e)
   const s = e.id
@@ -538,6 +656,36 @@ function vitalsFor(e: DemoEncounter): EncounterVitalsRow | null {
 }
 
 function intakeFor(e: DemoEncounter) {
+  const saved = patch('intake', e.id) as Record<string, unknown> | undefined
+  const base = e.created ? blankIntake(e) : sampleIntake(e)
+  return saved ? { ...base, ...saved } : base
+}
+
+/** Intake for a visit created in demo mode: only the reason for the visit is known. */
+function blankIntake(e: DemoEncounter): ReturnType<typeof sampleIntake> {
+  return {
+    ...sampleIntake(e),
+    chief_complaint: e.complaint,
+    location: null,
+    severity: null,
+    symptoms_description: null,
+    medical_conditions: [],
+    surgeries: [],
+    allergies: [],
+    current_medications: [],
+    fh_diabetes: false,
+    fh_hypertension: false,
+    fh_cancer: false,
+    fh_heart_disease: false,
+    tobacco_use: false,
+    alcohol_use: false,
+    onset: null,
+    relieving_factors: [],
+    updated_at: e.bookedAt,
+  }
+}
+
+function sampleIntake(e: DemoEncounter) {
   const p = pattern(e)
   const prof = profileFor(e.patient)
   return {
@@ -545,8 +693,8 @@ function intakeFor(e: DemoEncounter) {
     appointment_id: e.appointmentId,
     chief_complaint: p.chief,
     location: p.bodyLocation,
-    severity: p.severity,
-    symptoms_description: p.history,
+    severity: p.severity as number | null,
+    symptoms_description: p.history as string | null,
     medical_conditions: prof.conditions,
     surgeries: prof.surgeries,
     allergies: prof.allergies,
@@ -596,7 +744,7 @@ function soapText(e: DemoEncounter) {
 }
 
 function aiSoapFor(e: DemoEncounter) {
-  if (!reached(e.status, 'in_consultation')) return null
+  if (e.created || !reached(e.baseStatus, 'in_consultation')) return null
   const s = soapText(e)
   return {
     id: 300000 + e.id,
@@ -611,8 +759,22 @@ function aiSoapFor(e: DemoEncounter) {
   }
 }
 
-function doctorSoapFor(e: DemoEncounter) {
-  if (!reached(e.status, 'consultation_concluded')) return null
+type DoctorSoapRow = {
+  id: number
+  doctor_id: number | null
+  subjective_text: string
+  objective_text: string
+  assessment_text: string
+  plan_text: string
+  created_at: string
+  updated_at: string
+}
+
+/** The signed note saved in demo mode, or the sample visit's own. */
+function doctorSoapFor(e: DemoEncounter): DoctorSoapRow | null {
+  const saved = patch('soap', e.id) as DoctorSoapRow | undefined
+  if (saved) return saved
+  if (e.created || !reached(e.baseStatus, 'consultation_concluded')) return null
   const s = soapText(e)
   return {
     id: 310000 + e.id,
@@ -626,7 +788,13 @@ function doctorSoapFor(e: DemoEncounter) {
   }
 }
 
+/** The visit's prescriptions with demo-mode adds, edits and removals (cancelled rows are hidden, as on the server). */
 function prescriptionsFor(e: DemoEncounter): EncounterRxRow[] {
+  return applyChanges('prescriptions', samplePrescriptions(e)).filter((r) => r.encounter_id === e.id && r.status !== 'cancelled')
+}
+
+function samplePrescriptions(e: DemoEncounter): EncounterRxRow[] {
+  if (e.created) return []
   const prescriber = e.provider?.doctor_id ?? 9301
   const pharmacy = pharmacyFor(e.patient.location_id)
   if (e.queue.length) {
@@ -655,7 +823,7 @@ function prescriptionsFor(e: DemoEncounter): EncounterRxRow[] {
       }
     })
   }
-  if (!reached(e.status, 'consultation_concluded')) return []
+  if (!reached(e.baseStatus, 'consultation_concluded')) return []
   return pattern(e).meds.flatMap((name, n) => {
     const med = MEDICATIONS.find((m) => m.name === name)
     if (!med) return []
@@ -683,8 +851,14 @@ function prescriptionsFor(e: DemoEncounter): EncounterRxRow[] {
   })
 }
 
-function diagnosesFor(e: DemoEncounter) {
-  if (!reached(e.status, 'consultation_concluded')) return []
+type DiagnosisRow = { id: number; encounter_id: number; diagnosis_id: number; created_at: string; updated_at: string; diagnosis: (typeof ICD_CATALOG)[number] }
+
+function diagnosesFor(e: DemoEncounter): DiagnosisRow[] {
+  return applyChanges('diagnoses', sampleDiagnoses(e)).filter((d) => d.encounter_id === e.id)
+}
+
+function sampleDiagnoses(e: DemoEncounter): DiagnosisRow[] {
+  if (e.created || !reached(e.baseStatus, 'consultation_concluded')) return []
   const p = pattern(e)
   const codes = [p.icd]
   const prof = profileFor(e.patient)
@@ -696,7 +870,14 @@ function diagnosesFor(e: DemoEncounter) {
   })
 }
 
-function examFor(e: DemoEncounter) {
+type ExamRecord = ReturnType<typeof sampleExam>
+
+/** The exam saved in demo mode, or the sample visit's own. */
+function examFor(e: DemoEncounter): ExamRecord {
+  return (patch('exam', e.id) as ExamRecord | undefined) ?? sampleExam(e)
+}
+
+function sampleExam(e: DemoEncounter) {
   const p = pattern(e)
   const ab = p.abnormal ?? {}
   const physical_examination: PhysicalExaminationData = {
@@ -730,7 +911,19 @@ function examFor(e: DemoEncounter) {
 }
 
 function catalogOrdersFor(e: DemoEncounter) {
-  if (!reached(e.status, 'consultation_concluded')) return { labs: [], medications: [] }
+  const sample = sampleCatalogOrders(e)
+  return {
+    labs: applyChanges('lab_orders', sample.labs).filter((o) => o.encounter_id === e.id),
+    medications: applyChanges('medication_orders', sample.medications).filter((o) => o.encounter_id === e.id),
+  }
+}
+
+type CatalogProduct = { id: number; category: string; product: string; price: number }
+type LabOrderRow = { id: number; encounter_id: number; lab_product_id: number; qty: number; created_at: string; updated_at: string; product: CatalogProduct }
+type MedicationOrderRow = { id: number; encounter_id: number; medication_product_id: number; qty: number; created_at: string; updated_at: string; product: CatalogProduct }
+
+function sampleCatalogOrders(e: DemoEncounter): { labs: LabOrderRow[]; medications: MedicationOrderRow[] } {
+  if (e.created || !reached(e.baseStatus, 'consultation_concluded')) return { labs: [], medications: [] }
   const p = pattern(e)
   const labs = p.labs.map((pid, n) => {
     const product = LAB_PRODUCTS.find((x) => x.id === pid)!
@@ -743,8 +936,27 @@ function catalogOrdersFor(e: DemoEncounter) {
   return { labs, medications }
 }
 
-function encounterOrdersFor(e: DemoEncounter) {
-  if (!reached(e.status, 'consultation_concluded')) return []
+type EncounterOrderRow = {
+  id: number
+  encounter_id: number
+  patient_id: number
+  order_type: string
+  title: string
+  instructions: string | null
+  status: string
+  ordered_by_doctor_id: number | null
+  completed_at: string | null
+  completed_by_uid: string | null
+  created_at: string
+  updated_at: string
+}
+
+function encounterOrdersFor(e: DemoEncounter): EncounterOrderRow[] {
+  return applyChanges('orders', sampleEncounterOrders(e)).filter((o) => o.encounter_id === e.id)
+}
+
+function sampleEncounterOrders(e: DemoEncounter): EncounterOrderRow[] {
+  if (e.created || !reached(e.baseStatus, 'consultation_concluded')) return []
   const done = e.status === 'completed'
   return pattern(e).orders.map((o, n) => ({
     id: 520000 + e.id * 10 + n,
@@ -788,7 +1000,24 @@ function encounterRow(e: DemoEncounter) {
     risk_assessed_at: null,
     ma_exam_findings: null,
     updated_at: e.updatedAt,
+    ...rowEdits(e.edits),
   }
+}
+
+/** The encounter-row fields a demo-mode save changed (rooming checks, consents, pharmacy). */
+function rowEdits(edits: EncounterEdits) {
+  const keys = [
+    'identity_verified_at',
+    'prescribing_location_ack_at',
+    'ma_supervision_ack_at',
+    'ready_for_doctor_at',
+    'ma_exam_findings',
+    'consent_ack',
+    'program_type',
+    'pharmacy_id',
+    'doctor_id',
+  ] as const
+  return Object.fromEntries(keys.filter((k) => edits[k] !== undefined).map((k) => [k, edits[k]]))
 }
 
 function appointmentRow(e: DemoEncounter) {
@@ -902,9 +1131,15 @@ function icdSuggestions(e: DemoEncounter) {
 // ── I-693 ───────────────────────────────────────────────────────────────────
 
 const immigrationEncountersFor = (patientId: number) =>
-  [...encounters().byId.values()].filter((e) => e.patient.id === patientId && isImmigration(e)).sort((a, b) => a.date.localeCompare(b.date))
+  allEncounters().filter((e) => e.patient.id === patientId && isImmigration(e)).sort((a, b) => a.date.localeCompare(b.date))
 
 function caseFor(e: DemoEncounter): ImmigrationCaseRow | null {
+  const c = sampleCase(e)
+  const edits = patch('i693_cases', e.id) as Partial<ImmigrationCaseRow> | undefined
+  return c && edits ? { ...c, ...edits } : c
+}
+
+function sampleCase(e: DemoEncounter): ImmigrationCaseRow | null {
   const listed = i693Cases(new URL('http://demo/api/i693/cases')).data.find((row) => row.encounter_id === e.id)
   if (listed) return listed.case
   if (!isImmigration(e)) return null
@@ -992,9 +1227,10 @@ function i693Form(e: DemoEncounter) {
       vaccinations: [vaccinated('td_tdap', [2016]), vaccinated('mmr', [1998, 2002]), vaccinated('varicella', [2003]), vaccinated('hep_b', [2001, 2001, 2002])],
     },
   } as unknown as Partial<I693FormData>
-  const form = mergeI693Form(partial)
+  const saved = patch('i693', e.patient.id) as { form_data?: I693FormData; status?: string; updated_at?: string } | undefined
+  const form = saved?.form_data ?? mergeI693Form(partial)
   const c = caseFor(owner) ?? caseFor(e)
-  const status = FORM_STATUS[c?.status ?? 'incomplete'] ?? 'draft'
+  const status = saved?.status ?? FORM_STATUS[c?.status ?? 'incomplete'] ?? 'draft'
   const submission: I693SubmissionRow = {
     id: 9900 + i,
     encounter_id: owner.id,
@@ -1008,16 +1244,22 @@ function i693Form(e: DemoEncounter) {
     pdf_storage_path: null,
     annotations: null,
     created_at: at(owner, 0),
-    updated_at: owner.updatedAt,
+    updated_at: saved?.updated_at ?? owner.updatedAt,
   }
   return { ...base, form_owner_encounter_id: owner.id, is_immigration: true, submission, form_data: form }
 }
 
 // ── Patient file ────────────────────────────────────────────────────────────
 
-const findPatient = (id: number) => DEMO_PATIENTS.find((p) => p.id === id)
+/** A sample patient or one created in demo mode ('patients'), with demo-mode edits. */
+function findPatient(id: number): DemoPatient | undefined {
+  const p = DEMO_PATIENTS.find((x) => x.id === id) ?? added<DemoPatient>('patients').find((x) => Number(x.id) === id)
+  if (!p) return undefined
+  const edits = patch('patients', id) as Partial<DemoPatient> | undefined
+  return edits ? { ...p, ...edits, id: p.id } : p
+}
 const patientEncounters = (p: DemoPatient) =>
-  [...encounters().byId.values()].filter((e) => e.listed && e.patient.id === p.id).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  allEncounters().filter((e) => e.listed && e.patient.id === p.id).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 
 function encounterListRow(e: DemoEncounter) {
   const doctor = e.provider
@@ -1073,7 +1315,28 @@ function placeholderImage(title: string, subtitle: string, accent: string): stri
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
 }
 
-function documentsFor(p: DemoPatient) {
+type PatientDocument = {
+  id: string
+  patient_id: number
+  document_name: string
+  document_label: string
+  file_url: string
+  file_name: string
+  file_size: number
+  file_type: string
+  uploaded_by: string
+  uploaded_by_name: string
+  created_at: string
+}
+
+/** Sample documents plus demo-mode uploads, minus demo-mode deletions. */
+function documentsFor(p: DemoPatient): PatientDocument[] {
+  return applyChanges('documents', sampleDocuments(p))
+    .filter((d) => d.patient_id === p.id)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+}
+
+function sampleDocuments(p: DemoPatient): PatientDocument[] {
   const list = patientEncounters(p)
   const name = demoFullName(p)
   const first = list[list.length - 1]
@@ -1115,6 +1378,422 @@ function withPatient(params: string[], build: (p: DemoPatient) => unknown) {
   const p = findPatient(Number(params[0]))
   return p ? build(p) : json({ error: 'Patient not found' }, 404)
 }
+
+// ── Saves (demo mode) ───────────────────────────────────────────────────────
+//
+// Each handler answers like the real route and records the change in
+// lib/demo/store.ts, so the GET fixtures above show it on the next read.
+
+type Body = Record<string, unknown>
+const bodyOf = (req: DemoRequest): Body => (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? (req.body as Body) : {})
+const badRequest = (error: string) => json({ error }, 400)
+const now = () => new Date().toISOString()
+const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null)
+const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() && Number.isFinite(Number(v)) ? Number(v) : null)
+
+/** Who is saving: the demo doctor or nurse, or the admin. */
+function actor() {
+  const role = getDemoRole()
+  const s = role === 'admin' ? null : DEMO_STAFF.find((x) => x.uid === DEMO_ROLE_STAFF_UID[role])
+  return s
+    ? { uid: s.uid, name: s.full_name, role: s.role as string, doctorId: s.doctor_id ?? null }
+    : { uid: '00000000-0000-4000-8000-0000000000ad', name: 'Jordan Avery', role: 'admin', doctorId: null as number | null }
+}
+
+function setStatus(e: DemoEncounter, status: EncounterStatus) {
+  patchDemoRow('encounters', e.id, { status, updated_at: now() })
+}
+
+const VITAL_FIELDS = ['bp_systolic', 'bp_diastolic', 'heart_rate', 'respiratory_rate', 'temperature', 'spo2', 'weight', 'height'] as const
+
+function saveVitals(e: DemoEncounter, b: Body) {
+  if (e.status === 'completed') return badRequest('Vitals cannot be changed after the encounter is completed')
+  const prev = vitalsFor(e)
+  const who = actor()
+  const v = Object.fromEntries(VITAL_FIELDS.map((k) => [k, num(b[k])])) as Record<(typeof VITAL_FIELDS)[number], number | null>
+  const weight = v.weight
+  const height = v.height
+  const weightUnit = str(b.weight_unit) ?? 'lbs'
+  const heightUnit = str(b.height_unit) ?? 'in'
+  const pounds = weight == null ? null : weightUnit === 'kg' ? weight * 2.20462 : weight
+  const inches = height == null ? null : heightUnit === 'cm' ? height / 2.54 : height
+  const bmi = num(b.bmi) ?? (pounds && inches ? round1((pounds / (inches * inches)) * 703) : null)
+  const row: EncounterVitalsRow = {
+    ...(prev ?? {}),
+    id: prev?.id ?? nextDemoId(),
+    encounter_id: e.id,
+    ...v,
+    temperature_unit: str(b.temperature_unit) ?? 'F',
+    weight_unit: weightUnit,
+    height_unit: heightUnit,
+    bmi,
+    notes: str(b.notes),
+    created_at: prev?.created_at ?? now(),
+    updated_at: now(),
+    edited_by: who.uid,
+    editor_role: who.role,
+    editor_name: who.name,
+  } as EncounterVitalsRow
+  patchDemoRow('vitals', e.id, row as unknown as Record<string, unknown>)
+  // Like the server: recording vitals moves an early visit to "vitals assessed".
+  if (STATUS_ORDER.indexOf(e.status) < STATUS_ORDER.indexOf('vitals_assessed')) setStatus(e, 'vitals_assessed')
+  return { row, last_audit: { editor_name: who.name, editor_role: who.role, updated_at: row.updated_at } }
+}
+
+function saveIntake(e: DemoEncounter, b: Body) {
+  const who = actor()
+  const fields = Object.fromEntries(Object.entries(b).filter(([k]) => !['id', 'appointment_id', 'created_at'].includes(k)))
+  patchDemoRow('intake', e.id, { ...fields, updated_at: now(), edited_by: who.uid, editor_role: who.role, editor_name: who.name })
+  const data = intakeFor(e)
+  return { data, last_audit: { editor_name: who.name, editor_role: who.role, updated_at: data.updated_at } }
+}
+
+function savePatientInfo(e: DemoEncounter, b: Body) {
+  const first = str(b.first_name)
+  const last = str(b.last_name)
+  if (!first) return badRequest('First name is required')
+  if (!last) return badRequest('Last name is required')
+  const gender = str(b.gender)?.toLowerCase()
+  const info = {
+    first_name: first,
+    last_name: last,
+    email: str(b.email),
+    phone: str(b.phone),
+    gender: gender === 'm' ? 'male' : gender === 'f' ? 'female' : gender ?? null,
+    date_of_birth: str(b.date_of_birth),
+    street_address: str(b.street_address),
+    state: str(b.state),
+    zip_code: str(b.zip_code),
+  }
+  patchDemoRow('patient_info', e.patient.id, info)
+  // Names and contact details also change wherever else the patient appears.
+  patchDemoRow('patients', e.patient.id, Object.fromEntries(Object.entries(info).filter(([k, v]) => ['first_name', 'last_name', 'email', 'phone', 'gender', 'date_of_birth'].includes(k) && v != null)))
+  const who = actor()
+  const patient = findPatient(e.patient.id) ?? e.patient
+  return { success: true, patient: patientInfo(patient), last_audit: { editor_name: who.name, editor_role: who.role, action: 'update' as const, created_at: now() } }
+}
+
+const SOAP_FIELDS = ['subjective_text', 'objective_text', 'assessment_text', 'plan_text'] as const
+const SOAP_LABEL: Record<(typeof SOAP_FIELDS)[number], string> = { subjective_text: 'Subjective', objective_text: 'Objective', assessment_text: 'Assessment', plan_text: 'Plan' }
+
+function saveDoctorSoap(e: DemoEncounter, b: Body) {
+  for (const k of SOAP_FIELDS) if (!str(b[k])) return badRequest(`${SOAP_LABEL[k]} is required`)
+  const prev = doctorSoapFor(e)
+  const who = actor()
+  const row: DoctorSoapRow = {
+    id: prev?.id ?? nextDemoId(),
+    doctor_id: who.doctorId ?? e.provider?.doctor_id ?? null,
+    subjective_text: str(b.subjective_text)!,
+    objective_text: str(b.objective_text)!,
+    assessment_text: str(b.assessment_text)!,
+    plan_text: str(b.plan_text)!,
+    created_at: prev?.created_at ?? now(),
+    updated_at: now(),
+  }
+  patchDemoRow('soap', e.id, row)
+  return {
+    success: true,
+    doctor_soap: row,
+    last_audit: { editor_name: who.name, editor_role: who.role, action: prev ? 'update' : 'create', source: prev ? 'doctor_soap' : b.seeded_from_ai === true ? 'ai_seed' : 'manual', created_at: row.updated_at },
+  }
+}
+
+function saveExam(e: DemoEncounter, b: Body) {
+  const prev = patch('exam', e.id) as ExamRecord | undefined
+  const who = actor()
+  const record = {
+    physical_examination: { ...(prev?.physical_examination ?? {}), ...((b.physical_examination as object | undefined) ?? {}) },
+    ros_exam: (b.ros_exam as RosExamData | undefined) ?? prev?.ros_exam ?? sampleExam(e).ros_exam,
+    last_audit: { editor_name: who.name, editor_role: who.role, updated_at: now(), recorded_at: prev?.last_audit?.recorded_at ?? now() },
+  }
+  patchDemoRow('exam', e.id, record)
+  return { success: true, ...record }
+}
+
+function addDiagnoses(e: DemoEncounter, b: Body) {
+  const batch = Array.isArray(b.diagnosis_ids)
+  const ids = batch ? [...new Set((b.diagnosis_ids as unknown[]).map(Number))] : [Number(b.diagnosis_id)]
+  if (!ids.length || ids.some((id) => !Number.isInteger(id) || id <= 0)) return badRequest('Invalid diagnosis')
+  const catalog = ids.map((id) => ICD_CATALOG.find((d) => d.id === id))
+  if (catalog.some((d) => !d)) return json({ error: 'One or more diagnoses were not found' }, 404)
+  const existing = diagnosesFor(e)
+  if (ids.some((id) => existing.some((d) => d.diagnosis_id === id))) return json({ error: 'One or more diagnoses are already added to this encounter' }, 409)
+  const rows = catalog.map((diagnosis) =>
+    addDemoRow('diagnoses', { id: nextDemoId(), encounter_id: e.id, diagnosis_id: diagnosis!.id, created_at: now(), updated_at: now(), diagnosis: diagnosis! })
+  )
+  return json({ success: true, data: batch ? rows : rows[0] }, 201)
+}
+
+function addOrder(e: DemoEncounter, b: Body) {
+  const title = str(b.title)
+  const type = str(b.order_type)
+  if (!title || !type) return badRequest('Order type and title are required')
+  const row: EncounterOrderRow = {
+    id: nextDemoId(),
+    encounter_id: e.id,
+    patient_id: e.patient.id,
+    order_type: type,
+    title,
+    instructions: str(b.instructions),
+    status: 'pending',
+    ordered_by_doctor_id: actor().doctorId,
+    completed_at: null,
+    completed_by_uid: null,
+    created_at: now(),
+    updated_at: now(),
+  }
+  addDemoRow('orders', row)
+  return { success: true, data: row }
+}
+
+const CATALOG_KIND = { lab: { kind: 'lab_orders', column: 'lab_product_id', products: LAB_PRODUCTS }, medication: { kind: 'medication_orders', column: 'medication_product_id', products: MEDICATION_PRODUCTS } } as const
+
+function addCatalogOrders(e: DemoEncounter, b: Body) {
+  const config = CATALOG_KIND[b.kind as keyof typeof CATALOG_KIND]
+  const rows = Array.isArray(b.rows) ? (b.rows as Array<{ product_id?: unknown; qty?: unknown }>) : []
+  if (!config || !rows.length) return badRequest('Invalid order')
+  const created = rows.map((r) => {
+    const id = Number(r.product_id)
+    const product = config.products.find((x) => x.id === id) ?? { id, category: 'Other', product: `Product #${id}`, price: 0 }
+    return addDemoRow(config.kind, { id: nextDemoId(), encounter_id: e.id, [config.column]: id, qty: Number(r.qty) || 1, created_at: now(), updated_at: now(), product })
+  })
+  return { success: true, data: created }
+}
+
+function catalogOrderFor(e: DemoEncounter, kind: string, orderId: number) {
+  const orders = catalogOrdersFor(e)
+  return kind === 'lab' ? orders.labs.find((o) => o.id === orderId) : kind === 'medication' ? orders.medications.find((o) => o.id === orderId) : undefined
+}
+
+const rxLocked = (e: DemoEncounter) =>
+  e.status === 'completed'
+    ? 'Prescriptions cannot be changed after the encounter is completed'
+    : e.queue.length > 0 || e.edits.rx_released
+      ? 'Prescriptions were sent to the pharmacy and cannot be changed'
+      : null
+
+const RX_FIELDS = ['medication_name', 'dosage', 'dosage_instruction', 'instructions', 'strength', 'route', 'frequency', 'duration', 'quantity', 'notes'] as const
+
+function rxFields(b: Body) {
+  const out: Record<string, unknown> = {}
+  for (const k of RX_FIELDS) if (k in b) out[k] = str(b[k])
+  if ('refills' in b) out.refills = num(b.refills) ?? 0
+  return out
+}
+
+function addPrescription(e: DemoEncounter, b: Body) {
+  const locked = rxLocked(e)
+  if (locked) return badRequest(locked)
+  if (!str(b.medication_name)) return badRequest('Medication name is required')
+  const prescriber = e.provider?.doctor_id ?? actor().doctorId
+  if (prescriber == null) return badRequest('Assign a doctor to this encounter before adding prescriptions')
+  const row: EncounterRxRow = {
+    id: nextDemoId(),
+    patient_id: e.patient.id,
+    encounter_id: e.id,
+    prescriber_doctor_id: prescriber,
+    pharmacy_id: e.edits.pharmacy_id ?? pharmacyFor(e.patient.location_id).id,
+    medication_name: '',
+    dosage: null,
+    dosage_instruction: null,
+    instructions: null,
+    strength: null,
+    route: null,
+    frequency: null,
+    duration: null,
+    quantity: null,
+    refills: 0,
+    status: 'recorded',
+    notes: null,
+    created_at: now(),
+    updated_at: now(),
+    ...(rxFields(b) as Partial<EncounterRxRow>),
+  }
+  addDemoRow('prescriptions', row)
+  return { success: true, data: row }
+}
+
+function editPrescription(e: DemoEncounter, rxId: number, b: Body) {
+  const locked = rxLocked(e)
+  if (locked) return badRequest(locked)
+  const fields = rxFields(b)
+  if (!Object.keys(fields).length) return badRequest('No fields to update')
+  if ('medication_name' in fields && !fields.medication_name) return badRequest('Medication name is required')
+  const existing = prescriptionsFor(e).find((r) => r.id === rxId)
+  if (!existing) return notFound('Prescription')
+  patchDemoRow('prescriptions', rxId, { ...fields, updated_at: now() })
+  return { success: true, data: prescriptionsFor(e).find((r) => r.id === rxId) }
+}
+
+function removePrescription(e: DemoEncounter, rxId: number) {
+  const locked = rxLocked(e)
+  if (locked) return badRequest(locked)
+  const existing = prescriptionsFor(e).find((r) => r.id === rxId)
+  if (!existing) return notFound('Prescription')
+  // Soft delete, as on the server: the row stays, marked cancelled, and drops out of the list.
+  const updated = { ...existing, status: 'cancelled', updated_at: now() }
+  patchDemoRow('prescriptions', rxId, { status: 'cancelled', updated_at: updated.updated_at })
+  return { success: true, data: updated }
+}
+
+function sendPrescriptions(e: DemoEncounter) {
+  if (getDemoRole() !== 'doctor') return badRequest('Only physicians can send prescriptions to the pharmacy')
+  if (e.queue.length > 0 || e.edits.rx_released) return badRequest('Prescriptions were already sent to the pharmacy for this encounter')
+  const rows = prescriptionsFor(e)
+  if (!rows.length) return badRequest('Add a prescription before sending to the pharmacy')
+  patchDemoRow('encounters', e.id, { rx_released: true, updated_at: now() })
+  // Put the prescriptions in the admin's pharmacy queue, as the real route does.
+  const who = actor()
+  const location = demoLocation(e.patient.location_id) as ReturnType<typeof demoLocation> | undefined
+  const pharmacy = pharmacyFor(e.patient.location_id)
+  const sentAt = now()
+  for (const rx of rows) {
+    addDemoRow('queue', {
+      id: nextDemoId(),
+      encounter_id: e.id,
+      prescription_id: rx.id,
+      patient_id: e.patient.id,
+      pharmacy_id: rx.pharmacy_id ?? pharmacy.id,
+      sender_role: who.role,
+      sender_name: who.name,
+      admin_status: 'pending',
+      sent_to_admin_at: sentAt,
+      admin_status_updated_at: null,
+      admin_status_updated_by: null,
+      admin_status_updated_by_name: null,
+      medication_name: rx.medication_name,
+      strength: rx.strength,
+      dosage_instruction: rx.dosage_instruction,
+      quantity: rx.quantity,
+      refills: rx.refills,
+      patient_first_name: e.patient.first_name,
+      patient_last_name: e.patient.last_name,
+      patient_gender: e.patient.gender,
+      encounter_code: `ENC-${e.appointmentId}-${e.id}`,
+      location_id: location?.id ?? null,
+      location_title: location?.title ?? null,
+      pharmacy_name: pharmacy.name,
+      pharmacy_address: pharmacy.address,
+      pharmacy_phone: pharmacy.phone,
+      pharmacy_email: pharmacy.email,
+    } satisfies AdminPrescriptionReadyRow)
+  }
+  return { success: true, data: rows, released: true }
+}
+
+function completeVisit(e: DemoEncounter) {
+  if (!isImmigration(e) && getDemoRole() !== 'doctor') return json({ error: 'Only physicians can complete encounters' }, 403)
+  setStatus(e, 'completed')
+  if (isImmigration(e)) patchDemoRow('i693_cases', e.id, { status: 'completed', status_updated_at: now(), updated_at: now() })
+  return { success: true, status: 'completed' as const }
+}
+
+function addAmendment(e: DemoEncounter, b: Body) {
+  for (const k of SOAP_FIELDS) if (!str(b[k])) return badRequest(`${SOAP_LABEL[k]} is required`)
+  const soap = doctorSoapFor(e)
+  if (!soap) return badRequest('Save the original doctor SOAP note before adding amendments')
+  const who = actor()
+  const amendment: AmendmentNoteRow = {
+    id: nextDemoId(),
+    encounter_id: e.id,
+    doctor_soapnote_id: soap.id,
+    doctor_id: who.doctorId ?? soap.doctor_id ?? 0,
+    subjective_text: str(b.subjective_text),
+    objective_text: str(b.objective_text),
+    assessment_text: str(b.assessment_text),
+    plan_text: str(b.plan_text),
+    amended_by: who.uid,
+    amended_by_name: who.name,
+    amended_by_role: who.role,
+    created_at: now(),
+  }
+  addDemoRow('amendments', amendment)
+  return json({ amendment }, 201)
+}
+
+const amendmentsFor = (e: DemoEncounter) => added<AmendmentNoteRow>('amendments').filter((a) => a.encounter_id === e.id)
+
+function saveI693(e: DemoEncounter, b: Body) {
+  if (!isImmigration(e)) return badRequest('Not an immigration encounter')
+  const form_data = mergeI693Form((b.form_data as Partial<I693FormData> | undefined) ?? {})
+  const status = str(b.status) ?? 'draft'
+  patchDemoRow('i693', e.patient.id, { form_data, status, updated_at: now() })
+  const submission = (i693Form(e) as { submission: I693SubmissionRow | null }).submission
+  return { success: true, data: { id: submission?.id ?? nextDemoId(), encounter_id: e.id, patient_id: e.patient.id, form_data, status } }
+}
+
+function updateCase(e: DemoEncounter, b: Body) {
+  const c = caseFor(e)
+  if (!c) return badRequest('Not an immigration encounter')
+  if (b.resync) return { data: c }
+  const who = actor()
+  const fields: Partial<ImmigrationCaseRow> = { updated_at: now() }
+  if (typeof b.status === 'string') Object.assign(fields, { status: b.status, status_updated_by: who.uid, status_updated_by_name: who.name, status_updated_at: now() })
+  for (const k of ['is_delivered', 'delivery_type', 'delivery_date', 'notes'] as const) if (k in b) Object.assign(fields, { [k]: b[k] })
+  patchDemoRow('i693_cases', e.id, fields)
+  return { data: caseFor(e) }
+}
+
+function saveRooming(e: DemoEncounter, b: Body) {
+  const stamp = (checked: unknown) => (checked ? now() : null)
+  const fields: EncounterEdits = { updated_at: now() }
+  if (typeof b.identity_verified === 'boolean') fields.identity_verified_at = stamp(b.identity_verified)
+  if (typeof b.prescribing_location_ack === 'boolean') fields.prescribing_location_ack_at = stamp(b.prescribing_location_ack)
+  if (typeof b.ma_supervision_ack === 'boolean') fields.ma_supervision_ack_at = stamp(b.ma_supervision_ack)
+  if (typeof b.ready_for_doctor === 'boolean') fields.ready_for_doctor_at = stamp(b.ready_for_doctor)
+  if ('ma_exam_findings' in b) fields.ma_exam_findings = str(b.ma_exam_findings)
+  if ('pharmacy_id' in b) fields.pharmacy_id = num(b.pharmacy_id)
+  if (b.consent_ack && typeof b.consent_ack === 'object') {
+    const signedAt = now()
+    const consent = Object.fromEntries(
+      Object.entries(b.consent_ack as Record<string, unknown>).flatMap(([k, v]) => (typeof v === 'string' ? [[k, v]] : v === true ? [[k, signedAt]] : []))
+    )
+    fields.consent_ack = consent
+    fields.program_type = 'immigration' in consent ? IMMIGRATION_PROGRAM : isImmigration(e) ? null : e.edits.program_type ?? null
+  }
+  patchDemoRow('encounters', e.id, fields as Record<string, unknown>)
+  return { success: true, data: encounterRow(findEncounter(e.id) ?? e) }
+}
+
+function changeService(e: DemoEncounter, b: Body) {
+  const service = DEMO_SERVICES.find((x) => x.id === Number(b.service_id))
+  if (!service) return badRequest('Valid service_id is required')
+  patchDemoRow('encounters', e.id, { service_id: service.id, updated_at: now() })
+  return { ok: true, service: { id: service.id, title_en: service.title, title_es: SERVICE_TITLE_ES[service.id] ?? null } }
+}
+
+function uploadDocument(p: DemoPatient, b: Body) {
+  // Uploads are multipart, so the file itself never reaches the demo; store a labelled placeholder.
+  const label = str(b.document_label) ?? 'other'
+  const name = str(b.document_name) ?? 'Uploaded document'
+  const who = actor()
+  const file_url = placeholderImage(name, `${demoFullName(p)} · uploaded in demo mode`, '#475569')
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'document'
+  const document = addDemoRow('documents', {
+    id: `demo-upload-${nextDemoId()}`,
+    patient_id: p.id,
+    document_name: name,
+    document_label: label,
+    file_url,
+    file_name: `${slug}.svg`,
+    file_size: file_url.length,
+    file_type: 'image/svg+xml',
+    uploaded_by: who.uid,
+    uploaded_by_name: who.name,
+    created_at: now(),
+  } satisfies PatientDocument)
+  return json({ document }, 201)
+}
+
+function deleteDocument(p: DemoPatient, docId: string) {
+  if (!documentsFor(p).some((d) => d.id === docId)) return json({ error: 'Document not found' }, 404)
+  removeDemoRow('documents', docId)
+  return { success: true }
+}
+
+/** Routes a save for one encounter, answering 404 for an unknown id. */
+const onEncounter = (handle: (e: DemoEncounter, b: Body, req: DemoRequest) => unknown) => (req: DemoRequest) =>
+  withEncounter(req.params, (e) => handle(e, bodyOf(req), req))
 
 // ── Routes ──────────────────────────────────────────────────────────────────
 
@@ -1167,7 +1846,7 @@ export const ENCOUNTER_DEMO_ROUTES: DemoRoute[] = [
     path: new RegExp(`^${E}\\/amendments$`),
     respond: ({ params }) =>
       withEncounter(params, (e) => ({
-        amendments: [],
+        amendments: amendmentsFor(e),
         can_amend: getDemoRole() === 'doctor' && e.status === 'completed' && e.provider?.uid === staff('a01').uid,
         encounter_status: e.status,
       })),
@@ -1181,7 +1860,7 @@ export const ENCOUNTER_DEMO_ROUTES: DemoRoute[] = [
     respond: ({ params }) =>
       withEncounter(params, (e) => {
         const editable = rights(e).clinical
-        if (!reached(e.status, 'in_consultation')) {
+        if (!patch('exam', e.id) && (e.created || !reached(e.baseStatus, 'in_consultation'))) {
           return { success: true, physical_examination: {}, ros_exam: {}, last_audit: null, editable }
         }
         return { success: true, ...examFor(e), editable }
@@ -1197,7 +1876,7 @@ export const ENCOUNTER_DEMO_ROUTES: DemoRoute[] = [
         return {
           data,
           last_audit: last && editor ? { editor_name: editor.full_name, editor_role: editor.role, action: 'create', medication_name: last.medication_name, created_at: last.created_at } : null,
-          released: e.queue.length > 0,
+          released: e.queue.length > 0 || e.edits.rx_released === true,
         }
       }),
   },
@@ -1216,7 +1895,7 @@ export const ENCOUNTER_DEMO_ROUTES: DemoRoute[] = [
     path: /^\/api\/appointments\/(\d+)\/encounter$/,
     respond: ({ params }) => {
       const id = Number(params[0])
-      const e = encounters().byAppointment.get(id)
+      const e = allEncounters().find((x) => x.appointmentId === id)
       if (e) return { data: { id: e.id, status: e.status } }
       return FUTURE_VISITS.some((v) => v.appointmentId === id) ? { data: null } : notFound('Appointment')
     },
@@ -1226,4 +1905,93 @@ export const ENCOUNTER_DEMO_ROUTES: DemoRoute[] = [
   { path: /^\/api\/patients\/(\d+)\/encounters$/, respond: ({ params }) => withPatient(params, (p) => ({ encounters: patientEncounters(p).map(encounterListRow) })) },
   { path: /^\/api\/patients\/(\d+)\/clinical-history$/, respond: ({ params }) => withPatient(params, clinicalHistory) },
   { path: /^\/api\/patients\/(\d+)\/documents$/, respond: ({ params }) => withPatient(params, (p) => ({ documents: documentsFor(p) })) },
+
+  // ── Saves ──
+  {
+    method: 'PATCH',
+    path: new RegExp(`^${E}\\/status$`),
+    respond: onEncounter((e, b) => {
+      const status = str(b.status) as EncounterStatus | null
+      if (!status || !STATUS_ORDER.includes(status)) return badRequest('Invalid encounter status')
+      setStatus(e, status)
+      return { success: true, data: { id: e.id, status } }
+    }),
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^${E}\\/vitals$`),
+    respond: onEncounter((e, b) => {
+      const out = saveVitals(e, b)
+      return out instanceof Response ? out : { success: true, data: out.row, last_audit: out.last_audit }
+    }),
+  },
+  {
+    method: 'PUT',
+    path: new RegExp(`^${E}\\/vitals$`),
+    respond: onEncounter((e, b) => {
+      const out = saveVitals(e, b)
+      return out instanceof Response ? out : { data: out.row, last_audit: out.last_audit }
+    }),
+  },
+  { method: 'PUT', path: new RegExp(`^${E}\\/intake$`), respond: onEncounter(saveIntake) },
+  { method: 'PUT', path: new RegExp(`^${E}\\/patient-info$`), respond: onEncounter(savePatientInfo) },
+  { method: 'PUT', path: new RegExp(`^${E}\\/doctor-soap$`), respond: onEncounter(saveDoctorSoap) },
+  {
+    method: 'POST',
+    path: new RegExp(`^${E}\\/doctor-soap\\/email$`),
+    respond: onEncounter((e) =>
+      e.patient.email
+        ? { success: true, data: { message_id: `demo-${nextDemoId()}`, patient_email: e.patient.email, sent_at: now() } }
+        : badRequest('Patient has no email address on file')
+    ),
+  },
+  { method: 'PATCH', path: new RegExp(`^${E}\\/physical-examination$`), respond: onEncounter(saveExam) },
+  { method: 'POST', path: new RegExp(`^${E}\\/diagnoses$`), respond: onEncounter(addDiagnoses) },
+  {
+    method: 'DELETE',
+    path: new RegExp(`^${E}\\/diagnoses\\/(\\d+)$`),
+    respond: onEncounter((e, _b, req) => {
+      const id = Number(req.params[1])
+      if (!diagnosesFor(e).some((d) => d.id === id)) return notFound('Diagnosis')
+      removeDemoRow('diagnoses', id)
+      return { success: true }
+    }),
+  },
+  { method: 'POST', path: new RegExp(`^${E}\\/orders$`), respond: onEncounter(addOrder) },
+  { method: 'POST', path: new RegExp(`^${E}\\/catalog-orders$`), respond: onEncounter(addCatalogOrders) },
+  {
+    method: 'PATCH',
+    path: new RegExp(`^${E}\\/catalog-orders\\/(lab|medication)\\/(\\d+)$`),
+    respond: onEncounter((e, b, req) => {
+      const [, kind, orderId] = req.params
+      const qty = num(b.qty)
+      if (!qty || qty < 1 || qty > 999) return badRequest('Invalid quantity')
+      if (!catalogOrderFor(e, kind!, Number(orderId))) return notFound('Order')
+      patchDemoRow(CATALOG_KIND[kind as keyof typeof CATALOG_KIND].kind, Number(orderId), { qty, updated_at: now() })
+      return { success: true, data: catalogOrderFor(e, kind!, Number(orderId)) }
+    }),
+  },
+  {
+    method: 'DELETE',
+    path: new RegExp(`^${E}\\/catalog-orders\\/(lab|medication)\\/(\\d+)$`),
+    respond: onEncounter((e, _b, req) => {
+      const [, kind, orderId] = req.params
+      if (!catalogOrderFor(e, kind!, Number(orderId))) return notFound('Order')
+      removeDemoRow(CATALOG_KIND[kind as keyof typeof CATALOG_KIND].kind, Number(orderId))
+      return { success: true }
+    }),
+  },
+  { method: 'POST', path: new RegExp(`^${E}\\/prescriptions$`), respond: onEncounter(addPrescription) },
+  { method: 'POST', path: new RegExp(`^${E}\\/prescriptions\\/send-ready$`), respond: onEncounter(sendPrescriptions) },
+  { method: 'PATCH', path: new RegExp(`^${E}\\/prescriptions\\/(\\d+)$`), respond: onEncounter((e, b, req) => editPrescription(e, Number(req.params[1]), b)) },
+  { method: 'DELETE', path: new RegExp(`^${E}\\/prescriptions\\/(\\d+)$`), respond: onEncounter((e, _b, req) => removePrescription(e, Number(req.params[1]))) },
+  { method: 'POST', path: new RegExp(`^${E}\\/complete$`), respond: onEncounter(completeVisit) },
+  { method: 'POST', path: new RegExp(`^${E}\\/amendments$`), respond: onEncounter(addAmendment) },
+  { method: 'PUT', path: new RegExp(`^${E}\\/i693$`), respond: onEncounter(saveI693) },
+  { method: 'PATCH', path: /^\/api\/i693\/cases\/(\d+)$/, respond: onEncounter(updateCase) },
+  { method: 'PATCH', path: new RegExp(`^${E}\\/rooming$`), respond: onEncounter(saveRooming) },
+  { method: 'PATCH', path: new RegExp(`^${E}\\/service$`), respond: onEncounter(changeService) },
+  { method: 'POST', path: new RegExp(`^${E}\\/icd-suggestions$`), respond: ({ params }) => withEncounter(params, icdSuggestions) },
+  { method: 'POST', path: /^\/api\/patients\/(\d+)\/documents$/, respond: (req) => withPatient(req.params, (p) => uploadDocument(p, bodyOf(req))) },
+  { method: 'DELETE', path: /^\/api\/patients\/(\d+)\/documents\/([^/]+)$/, respond: ({ params }) => withPatient(params, (p) => deleteDocument(p, decodeURIComponent(params[1]!))) },
 ]

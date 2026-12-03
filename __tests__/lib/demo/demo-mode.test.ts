@@ -51,7 +51,7 @@ function load(on: boolean, role: 'admin' | 'doctor' | 'nurse' = 'admin'): Module
 const url = (path: string) => new URL(path, 'http://localhost')
 
 describe('answerDemoRequest', () => {
-  const { answerDemoRequest, DEMO_NOT_AVAILABLE, DEMO_WRITE_BLOCKED } = load(false)
+  const { answerDemoRequest, DEMO_NOT_AVAILABLE } = load(false)
 
   it('serves a matching read from the fixtures', async () => {
     const res = answerDemoRequest('GET', url('/api/admin/things'), null)!
@@ -70,10 +70,14 @@ describe('answerDemoRequest', () => {
     expect(await res.json()).toMatchObject({ error: DEMO_NOT_AVAILABLE, code: 'DEMO_MODE' })
   })
 
-  it('refuses writes unless a fixture handles them', async () => {
-    const res = answerDemoRequest('DELETE', url('/api/admin/things/42'), null)!
-    expect(res.status).toBe(403)
-    expect(await res.json()).toMatchObject({ error: DEMO_WRITE_BLOCKED })
+  it('accepts a write with no handler, echoing what was sent with a new id', async () => {
+    const res = answerDemoRequest('POST', url('/api/admin/things'), { name: 'New thing' })!
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body).toMatchObject({ success: true, name: 'New thing', data: { name: 'New thing' } })
+    expect(body.id).toBeGreaterThan(900000)
+
+    expect(answerDemoRequest('DELETE', url('/api/admin/things/42'), null)!.status).toBe(200)
 
     const seen = answerDemoRequest('POST', url('/api/admin/seen'), null)!
     expect(await seen.json()).toEqual({ success: true })
@@ -96,7 +100,7 @@ describe('demo roles', () => {
     expect(getDemoRole()).toBe('doctor')
     const res = answerDemoRequest('GET', url('/api/me/profile'), null)!
     expect(await res.json()).toMatchObject({ role: 'doctor', full_name: 'Dr. Elena Ruiz', email: expect.stringMatching(/example\.com$/) })
-    expect(answerDemoRequest('PATCH', url('/api/me/profile'), { full_name: 'x' })!.status).toBe(403)
+    expect(answerDemoRequest('PATCH', url('/api/me/profile'), { full_name: 'x' })!.status).toBe(403) // the real admin profile is never touched
   })
 
   it('signs in as the demo nurse', async () => {
@@ -119,8 +123,10 @@ describe('demo roles', () => {
     expect(fakeDocument.cookie).toMatch(/^memr_demo_role=nurse;/)
     expect(fakeWindow.location.assign).toHaveBeenLastCalledWith('/dashboard')
 
+    storage.set('memr.demo-store', '{"seq":900001}')
     setDemoMode(false)
     expect(storage.has('memr.admin-demo-mode')).toBe(false)
+    expect(storage.has('memr.demo-store')).toBe(false)
     expect(fakeDocument.cookie).toMatch(/^memr_demo_role=; .*Max-Age=0/)
     expect(fakeWindow.location.assign).toHaveBeenLastCalledWith('/admin')
   })
@@ -154,11 +160,22 @@ describe('fetch interception', () => {
     expect(realFetch).not.toHaveBeenCalled()
   })
 
-  it('reads the JSON body of a write', async () => {
+  it('reads the JSON body of a write and keeps it in the browser', async () => {
     load(true)
-    const res = await fakeWindow.fetch('/api/admin/things/1', { method: 'PATCH', body: JSON.stringify({ name: 'x' }) })
-    expect(res.status).toBe(403)
+    const res = await fakeWindow.fetch('/api/admin/things/1', { method: 'PATCH', body: JSON.stringify({ id: 1, name: 'x' }) })
+    expect(await res.json()).toMatchObject({ success: true, id: 1, name: 'x' })
     expect(realFetch).not.toHaveBeenCalled()
+  })
+
+  it('reads the text fields of a form upload', async () => {
+    load(true)
+    const form = new FormData()
+    form.set('subject', 'Printer jam')
+    form.set('attachment', new Blob(['x']), 'a.txt')
+    const res = await fakeWindow.fetch('/api/admin/things', { method: 'POST', body: form })
+    const body = await res.json()
+    expect(body).toMatchObject({ subject: 'Printer jam' })
+    expect(body).not.toHaveProperty('attachment')
   })
 
   it('leaves requests alone outside the app pages and off-origin', async () => {

@@ -99,12 +99,17 @@ test.describe('Admin — demo mode', () => {
     await expect(page.getByText('Carmen Ortiz').first()).toBeVisible()
     gaps.push(...(await tour(page, NURSE_PAGES)))
 
-    // Writes stay off: saving anything is refused in the browser.
+    // Saves succeed in the browser only: answered without reaching the server.
+    let serverWrites = 0
+    page.on('request', (req) => {
+      if (req.url().includes('/api/') && req.method() !== 'GET' && !req.url().includes('/api/audit')) serverWrites++
+    })
     const write = await page.evaluate(async () => {
-      const res = await fetch('/api/encounters/97001/vitals', { method: 'POST', body: '{}' })
+      const res = await fetch('/api/admin/things', { method: 'POST', body: JSON.stringify({ name: 'x' }) })
       return { status: res.status, body: await res.json() }
     })
-    expect(write).toMatchObject({ status: 403, body: { code: 'DEMO_MODE' } })
+    expect(write).toMatchObject({ status: 200, body: { success: true, name: 'x' } })
+    expect(serverWrites).toBe(0)
 
     // Exit returns to the real admin overview with the banner gone.
     await page.getByRole('status').getByRole('button', { name: 'Exit demo' }).click()

@@ -61,7 +61,7 @@ describe('demo fixtures', () => {
     for (const p of patients.rows) if (p.phone) expect(p.phone).toMatch(/555-01\d\d/)
   })
 
-  it('keeps every write switched off', () => {
+  it('answers every write in the browser, never refusing it as switched off', () => {
     for (const [method, path] of [
       ['POST', '/api/admin/users'],
       ['PATCH', '/api/admin/locations/9101'],
@@ -69,7 +69,9 @@ describe('demo fixtures', () => {
       ['PATCH', '/api/admin/prescription-ready/encounter/1'],
       ['POST', '/api/admin/signup-requests/1/approve'],
     ] as const) {
-      expect(answerDemoRequest(method, new URL(path, 'http://localhost'), {})!.status).toBe(403)
+      const res = answerDemoRequest(method, new URL(path, 'http://localhost'), {})
+      expect(res).not.toBeNull()
+      expect(res!.status).not.toBe(403)
     }
   })
 })

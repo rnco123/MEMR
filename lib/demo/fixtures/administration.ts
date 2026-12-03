@@ -1,6 +1,8 @@
-import type { DemoRoute } from '@/lib/demo/demo-mode'
+import { getDemoRole, type DemoRoute } from '@/lib/demo/demo-mode'
+import { addDemoRow, added, applyChanges, nextDemoId, patch, patchDemoRow, removeDemoRow } from '@/lib/demo/store'
 import {
   DEMO_LOCATIONS,
+  DEMO_ROLE_STAFF_UID,
   DEMO_PATIENTS,
   DEMO_SERVICES,
   DEMO_STAFF,
@@ -37,6 +39,39 @@ const OPENING_HOURS = serializeOpeningHours(DEFAULT_WEEKLY_HOURS)
 const contains = (value: string | null | undefined, term: string) =>
   (value ?? '').toLowerCase().includes(term.toLowerCase())
 
+// ── Demo-mode writes ─────────────────────────────────────────────────────────
+// Saves from the admin pages are applied to lib/demo/store.ts (this browser's
+// localStorage), and the list fixtures below read them back, so a created user
+// or an edited location shows up straight away. Responses match the real routes.
+
+type Fields = Record<string, unknown>
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+const badRequest = (error: string) => json({ error }, 400)
+const notFound = (error: string) => json({ error }, 404)
+const conflict = (error: string) => json({ error }, 409)
+const nowIso = () => new Date().toISOString()
+
+/** The request body as an object (empty when it is missing or not JSON). */
+const fieldsOf = (body: unknown): Fields =>
+  body && typeof body === 'object' && !Array.isArray(body) ? (body as Fields) : {}
+
+const text = (value: unknown): string | null => {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed ? trimmed : null
+}
+
+/** The keys of `body` that are present (undefined is "not sent"; null clears). */
+function sent(body: Fields, keys: readonly string[]): Fields {
+  const out: Fields = {}
+  for (const k of keys) if (body[k] !== undefined) out[k] = typeof body[k] === 'string' ? (body[k] as string).trim() || null : body[k]
+  return out
+}
+
+const uuidFor = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+
 // ── Tenants & locations ──────────────────────────────────────────────────────
 
 const tenantRows = (): TenantRow[] =>
@@ -48,6 +83,8 @@ const tenantRows = (): TenantRow[] =>
     created_at: demoTimestamp(-400 + i * 60, 9),
     updated_at: demoTimestamp(-30 + i * 5, 11),
   }))
+
+const allTenants = (): TenantRow[] => applyChanges('tenants', tenantRows())
 
 const locationRows = (): AdminLocationRow[] =>
   DEMO_LOCATIONS.map((l, i) => {
@@ -72,13 +109,16 @@ const locationRows = (): AdminLocationRow[] =>
     }
   })
 
+/** Every demo location, including ones created or edited in demo mode. */
+const allLocations = (): AdminLocationRow[] => applyChanges('locations', locationRows())
+
 function listLocations(url: URL) {
   const search = url.searchParams.get('search') ?? ''
   const status = url.searchParams.get('status') ?? 'all'
   const sort = url.searchParams.get('sort') ?? 'title_asc'
   const tenantId = Number(url.searchParams.get('tenant_id')) || null
 
-  const rows = locationRows()
+  const rows = allLocations()
     .filter((r) => !tenantId || r.tenant_id === tenantId)
     .filter((r) => status === 'all' || (status === 'active' ? r.is_active : !r.is_active))
     .filter((r) => !search || [r.title, r.address, r.location_code, r.tenant_name].some((v) => contains(v, search)))
@@ -96,31 +136,141 @@ function listLocations(url: URL) {
   return { data: rows.slice((page - 1) * pageSize, page * pageSize), total: rows.length, page, pageSize }
 }
 
-const configurationRows = () =>
-  DEMO_LOCATIONS.map((l, i) => ({
-    location_id: l.id,
-    portal_enabled: i < 2,
-    emr_enabled: l.is_active,
-    service_ids: DEMO_SERVICES.filter((s, j) => s.is_active && (j + i) % 4 !== 3).map((s) => s.id),
-  }))
+type ConfigurationRow = { location_id: number; portal_enabled: boolean; emr_enabled: boolean; service_ids: number[] }
 
-function qrRows() {
-  return DEMO_LOCATIONS.map((l, i) => {
-    const tenant = demoTenant(l.tenant_id)
-    const portalId = i === 2 ? null : 701 + i
+const configurationRows = (): ConfigurationRow[] =>
+  allLocations().map((l) => {
+    const i = DEMO_LOCATIONS.findIndex((d) => d.id === l.id)
+    const seeded: ConfigurationRow =
+      i >= 0
+        ? {
+            location_id: l.id,
+            portal_enabled: i < 2,
+            emr_enabled: l.is_active,
+            service_ids: DEMO_SERVICES.filter((s, j) => s.is_active && (j + i) % 4 !== 3).map((s) => s.id),
+          }
+        : { location_id: l.id, portal_enabled: false, emr_enabled: l.is_active, service_ids: [] }
+    return { ...seeded, ...(patch('configurations', l.id) as Partial<ConfigurationRow> | undefined) }
+  })
+
+type QrRow = {
+  id: number
+  title: string
+  is_active: boolean
+  tenant_id: number | null
+  tenant_name: string | null
+  portal_location_id: number | null
+  qr_image_url: string | null
+  intake_url: string | null
+  qr_created_at: string | null
+}
+
+function qrRows(): QrRow[] {
+  return allLocations().map((l) => {
+    const i = DEMO_LOCATIONS.findIndex((d) => d.id === l.id)
+    const portalId = i < 0 ? null : i === 2 ? null : 701 + i
     const ready = i === 0 || i === 3
-    return {
+    const seeded: QrRow = {
       id: l.id,
       title: l.title,
       is_active: l.is_active,
       tenant_id: l.tenant_id,
-      tenant_name: tenant.name,
+      tenant_name: l.tenant_name,
       portal_location_id: portalId,
       qr_image_url: ready ? PIXEL : null,
       intake_url: ready ? `https://intake.example.com/l/${portalId}` : null,
       qr_created_at: ready ? demoTimestamp(-45 + i, 10) : null,
     }
+    return { ...seeded, ...(patch('qr', l.id) as Partial<QrRow> | undefined) }
   })
+}
+
+/** The QR dialog's shape (lib/qr/location-qr.ts LocationQrResult). */
+function locationQr(row: QrRow) {
+  return {
+    portal_location_id: row.portal_location_id,
+    data:
+      row.portal_location_id != null && row.qr_image_url
+        ? { id: row.portal_location_id, locationid: row.portal_location_id, locationtitle: row.title, qrcode: row.qr_image_url, created_at: row.qr_created_at ?? nowIso() }
+        : null,
+  }
+}
+
+/** Generating a QR links an unsynced location to the portal first, as the bridge does. */
+function generateQr(locationId: number) {
+  const row = qrRows().find((r) => r.id === locationId)
+  if (!row) return notFound('Location not found')
+  if (row.qr_image_url && row.portal_location_id != null) return locationQr(row)
+  const portalId = row.portal_location_id ?? 800 + (locationId % 100)
+  const fields = { portal_location_id: portalId, qr_image_url: PIXEL, intake_url: `https://intake.example.com/l/${portalId}`, qr_created_at: nowIso() }
+  patchDemoRow('qr', locationId, fields)
+  return locationQr({ ...row, ...fields })
+}
+
+const LOCATION_FIELDS = ['title', 'tenant_id', 'location_code', 'location_group', 'address', 'phone', 'email', 'opening_hours', 'google_map_url', 'is_active'] as const
+
+function tenantColumns(tenantId: unknown) {
+  const tenant = typeof tenantId === 'number' ? allTenants().find((t) => t.id === tenantId) : undefined
+  return { tenant_id: tenant?.id ?? null, tenant_name: tenant?.name ?? null, tenant_code: tenant?.tenant_code ?? null }
+}
+
+function createLocation(body: unknown) {
+  const b = fieldsOf(body)
+  const title = text(b.title)
+  if (!title) return badRequest('Title is required')
+  const at = nowIso()
+  const row: AdminLocationRow = {
+    id: nextDemoId(),
+    title,
+    location_code: text(b.location_code),
+    location_group: text(b.location_group),
+    address: text(b.address),
+    phone: text(b.phone),
+    email: text(b.email),
+    opening_hours: text(b.opening_hours) ?? OPENING_HOURS,
+    google_map_url: text(b.google_map_url),
+    is_active: b.is_active !== false,
+    ...tenantColumns(b.tenant_id),
+    external_location_id: null,
+    created_at: at,
+    updated_at: at,
+  }
+  addDemoRow('locations', row)
+  return { success: true, data: row, portal_synced: true }
+}
+
+function updateLocation(id: number, body: unknown) {
+  const row = allLocations().find((l) => l.id === id)
+  if (!row) return notFound('Location not found')
+  const changes: Fields = { ...sent(fieldsOf(body), LOCATION_FIELDS), updated_at: nowIso() }
+  if ('tenant_id' in changes) Object.assign(changes, tenantColumns(changes.tenant_id))
+  patchDemoRow('locations', id, changes)
+  return { success: true, data: { ...row, ...changes }, portal_synced: true }
+}
+
+function createTenant(body: unknown) {
+  const b = fieldsOf(body)
+  const name = text(b.name)
+  const code = text(b.tenant_code)
+  if (!name || !code) return badRequest('Name and tenant code are required')
+  if (allTenants().some((t) => t.tenant_code.toLowerCase() === code.toLowerCase())) return conflict('Tenant code already exists')
+  const at = nowIso()
+  const row: TenantRow = { id: nextDemoId(), name, tenant_code: code, is_active: true, created_at: at, updated_at: at }
+  addDemoRow('tenants', row)
+  return { success: true, data: row }
+}
+
+function saveConfiguration(locationId: number, body: unknown) {
+  if (!allLocations().some((l) => l.id === locationId)) return notFound('Location not found')
+  const b = fieldsOf(body)
+  const data: ConfigurationRow = {
+    location_id: locationId,
+    portal_enabled: b.portal_enabled === true,
+    emr_enabled: b.emr_enabled === true,
+    service_ids: [...new Set(Array.isArray(b.service_ids) ? b.service_ids.map(Number).filter(Number.isFinite) : [])],
+  }
+  patchDemoRow('configurations', locationId, data)
+  return { success: true, data, portal_synced: true }
 }
 
 // ── Services ─────────────────────────────────────────────────────────────────
@@ -145,10 +295,67 @@ const adminServices = (): AdminService[] =>
     slug: s.slug,
   }))
 
+const allServices = (): AdminService[] => applyChanges('services', adminServices())
+
+const SERVICE_FIELDS = ['title_en', 'title_es', 'description_en', 'description_es', 'image', 'icon', 'slug'] as const
+
+const slugify = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+
+function createService(body: unknown) {
+  const b = fieldsOf(body)
+  const title = text(b.title_en)
+  if (!title) return badRequest('English title is required')
+  const row: AdminService = {
+    id: nextDemoId(),
+    title_en: title,
+    title_es: text(b.title_es),
+    description_en: text(b.description_en),
+    description_es: text(b.description_es),
+    image: text(b.image),
+    icon: text(b.icon),
+    slug: text(b.slug) ?? slugify(title),
+  }
+  addDemoRow('services', row)
+  return { success: true, data: row, portal_synced: true }
+}
+
+function updateService(id: number, body: unknown) {
+  const row = allServices().find((s) => s.id === id)
+  if (!row) return notFound('Service not found')
+  const changes = sent(fieldsOf(body), SERVICE_FIELDS)
+  patchDemoRow('services', id, changes)
+  return { success: true, data: { ...row, ...changes }, portal_synced: true }
+}
+
+function deleteService(id: number) {
+  if (!allServices().some((s) => s.id === id)) return notFound('Service not found')
+  removeDemoRow('services', id)
+  return { success: true, id, portal_synced: true }
+}
+
 // ── Staff ────────────────────────────────────────────────────────────────────
 
-function staffUsers() {
-  const loc = (id: number) => {
+type AssignedLocation = { id: number; title: string; address: string | null; location_code: string | null }
+
+type StaffUser = {
+  /** Mirrors `uid` so the demo store can key the row. */
+  id: string
+  uid: string
+  role: string
+  full_name: string
+  email: string
+  active: boolean
+  created_at: string
+  avatar_id: string | null
+  avatar_url: string | null
+  assigned_locations: AssignedLocation[]
+  locations_from_tenant: boolean
+  npi: string | null
+  compliance_access: boolean
+}
+
+function staffUsers(): Omit<StaffUser, 'id'>[] {
+  const loc = (id: number): AssignedLocation => {
     const l = demoLocation(id)
     return { id: l.id, title: l.title, address: l.address, location_code: l.location_code }
   }
@@ -195,6 +402,66 @@ function staffUsers() {
     compliance_access: false,
   }
   return [...staff, manager, former]
+}
+
+/** Staff with demo-mode changes. */
+const allUsers = (): StaffUser[] => applyChanges('users', staffUsers().map((u) => ({ ...u, id: u.uid })))
+
+const assignedLocations = (ids: unknown) => {
+  const wanted = new Set(Array.isArray(ids) ? ids.map(Number) : [])
+  return allLocations()
+    .filter((l) => wanted.has(l.id))
+    .map(({ id, title, address, location_code }) => ({ id, title, address, location_code }))
+}
+
+function createUser(body: unknown) {
+  const b = fieldsOf(body)
+  const name = text(b.name)
+  const email = text(b.email)?.toLowerCase() ?? null
+  const role = text(b.role)
+  if (!name || !email || !role) return badRequest('Name, email and role are required')
+  if (allUsers().some((u) => u.email.toLowerCase() === email)) {
+    return badRequest('A user with this email address has already been registered')
+  }
+  const uid = uuidFor(nextDemoId())
+  const row: StaffUser = {
+    id: uid,
+    uid,
+    role,
+    full_name: name,
+    email,
+    active: true,
+    created_at: nowIso(),
+    avatar_id: null,
+    avatar_url: null,
+    assigned_locations: assignedLocations(b.location_ids),
+    locations_from_tenant: false,
+    npi: text(b.npi),
+    compliance_access: b.compliance_access === true,
+  }
+  addDemoRow('users', row)
+  return { success: true, uid }
+}
+
+function updateUser(body: unknown) {
+  const b = fieldsOf(body)
+  const uid = text(b.uid)
+  if (!uid || !allUsers().some((u) => u.uid === uid)) return notFound('User not found')
+  // The password is accepted and ignored: demo users never sign in.
+  const changes = sent(b, ['full_name', 'email', 'role', 'active', 'npi', 'compliance_access'])
+  if (Array.isArray(b.location_ids)) changes.assigned_locations = assignedLocations(b.location_ids)
+  patchDemoRow('users', uid, changes)
+  return { success: true }
+}
+
+/** Deleting a user deactivates them, as the real route does. */
+function deactivateUser(body: unknown) {
+  const uid = text(fieldsOf(body).uid)
+  const user = uid ? allUsers().find((u) => u.uid === uid) : undefined
+  if (!user) return badRequest('uid is required')
+  if (!user.active) return { success: true, alreadyDeleted: true }
+  patchDemoRow('users', user.uid, { active: false })
+  return { success: true }
 }
 
 // ── Signups ──────────────────────────────────────────────────────────────────
@@ -278,6 +545,83 @@ const SIGNUPS: SignupRequestRow[] = [
   },
 ]
 
+const allSignups = (): SignupRequestRow[] => applyChanges('signups', SIGNUPS)
+
+const SIGNUP_FIELDS = ['contact_name', 'email', 'tenant_name', 'location_name', 'location_address', 'location_phone', 'location_email'] as const
+
+function findSignup(id: string) {
+  return allSignups().find((r) => r.id === id)
+}
+
+function editSignup(id: string, body: unknown) {
+  const row = findSignup(id)
+  if (!row) return notFound('Signup request not found')
+  const changes = { ...sent(fieldsOf(body), SIGNUP_FIELDS), updated_at: nowIso() }
+  patchDemoRow('signups', id, changes)
+  return { data: { ...row, ...changes } }
+}
+
+/** Approving creates the clinic (tenant), its first location and the manager account. */
+function approveSignup(id: string) {
+  const row = findSignup(id)
+  if (!row) return notFound('Signup request not found')
+  if (row.status !== 'pending') return conflict('Only pending requests can be approved')
+  const at = nowIso()
+  const letters = row.tenant_name.replace(/[^A-Za-z ]/g, '').split(/\s+/).map((w) => w[0] ?? '').join('').toUpperCase() || 'CLN'
+  const tenant: TenantRow = { id: nextDemoId(), name: row.tenant_name, tenant_code: `${letters}${allTenants().length + 1}`, is_active: true, created_at: at, updated_at: at }
+  addDemoRow('tenants', tenant)
+  const location: AdminLocationRow = {
+    id: nextDemoId(),
+    title: row.location_name,
+    location_code: `${tenant.tenant_code}-01`,
+    location_group: tenant.name,
+    address: row.location_address,
+    phone: row.location_phone,
+    email: row.location_email,
+    opening_hours: OPENING_HOURS,
+    google_map_url: null,
+    is_active: true,
+    tenant_id: tenant.id,
+    external_location_id: null,
+    tenant_name: tenant.name,
+    tenant_code: tenant.tenant_code,
+    created_at: at,
+    updated_at: at,
+  }
+  addDemoRow('locations', location)
+  const uid = row.user_id ?? uuidFor(nextDemoId())
+  if (!allUsers().some((u) => u.uid === uid)) {
+    addDemoRow('users', {
+      id: uid,
+      uid,
+      role: 'clinic_manager',
+      full_name: row.contact_name,
+      email: row.email,
+      active: true,
+      created_at: at,
+      avatar_id: null,
+      avatar_url: null,
+      assigned_locations: [{ id: location.id, title: location.title, address: location.address, location_code: location.location_code }],
+      locations_from_tenant: true,
+      npi: null,
+      compliance_access: false,
+    })
+  }
+  const changes = { status: 'approved' as SignupRequestStatus, user_id: uid, tenant_id: tenant.id, location_id: location.id, reviewed_by: DEMO_ADMIN.uid, reviewed_at: at, updated_at: at }
+  patchDemoRow('signups', id, changes)
+  return { data: { ...row, ...changes } }
+}
+
+function rejectSignup(id: string, body: unknown) {
+  const row = findSignup(id)
+  if (!row) return notFound('Signup request not found')
+  if (row.status !== 'pending') return conflict('Only pending requests can be rejected')
+  const at = nowIso()
+  const changes = { status: 'rejected' as SignupRequestStatus, review_note: text(fieldsOf(body).note), reviewed_by: DEMO_ADMIN.uid, reviewed_at: at, updated_at: at }
+  patchDemoRow('signups', id, changes)
+  return { data: { ...row, ...changes } }
+}
+
 // ── Audit trail ──────────────────────────────────────────────────────────────
 
 const UA_MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
@@ -357,22 +701,67 @@ export const PHARMACIES = [
   ['Northside Discount Drugs', '7400 N Shepherd Dr, Houston, TX 77091', '(713) 555-0148', null],
 ] as const
 
+type PharmacyRow = {
+  id: number
+  name: string
+  address: string | null
+  phone: string | null
+  email: string | null
+  distanceMiles: null
+  created_at: string
+  updated_at: string
+  linked_encounter_count: number
+}
+
+const allPharmacies = (): PharmacyRow[] =>
+  applyChanges(
+    'pharmacies',
+    PHARMACIES.map(([name, address, phone, email], i): PharmacyRow => ({
+      id: 9601 + i,
+      name,
+      address,
+      phone,
+      email,
+      distanceMiles: null,
+      created_at: demoTimestamp(-200 + i * 10, 10),
+      updated_at: demoTimestamp(-i * 3, 15 - (i % 5)),
+      linked_encounter_count: (i * 7) % 19,
+    }))
+  )
+
+const pharmacyRecord = ({ id, name, address, phone, email, created_at, updated_at }: PharmacyRow) => ({ id, name, address, phone, email, created_at, updated_at })
+
+function createPharmacy(body: unknown) {
+  const b = fieldsOf(body)
+  const name = text(b.name)
+  if (!name) return badRequest('Name is required')
+  const at = nowIso()
+  const row: PharmacyRow = { id: nextDemoId(), name, address: text(b.address), phone: text(b.phone), email: text(b.email), distanceMiles: null, created_at: at, updated_at: at, linked_encounter_count: 0 }
+  addDemoRow('pharmacies', row)
+  return { success: true, data: pharmacyRecord(row) }
+}
+
+function updatePharmacy(id: number, body: unknown) {
+  const row = allPharmacies().find((p) => p.id === id)
+  if (!row) return notFound('Pharmacy not found')
+  const changes = { ...sent(fieldsOf(body), ['name', 'address', 'phone', 'email']), updated_at: nowIso() }
+  patchDemoRow('pharmacies', id, changes)
+  return { success: true, data: pharmacyRecord({ ...row, ...changes } as PharmacyRow) }
+}
+
+function deletePharmacy(id: number) {
+  const row = allPharmacies().find((p) => p.id === id)
+  if (!row) return notFound('Pharmacy not found')
+  removeDemoRow('pharmacies', id)
+  return { success: true, delinked_encounter_count: row.linked_encounter_count, delinked_prescription_count: row.linked_encounter_count }
+}
+
 function listPharmacies(url: URL) {
   const search = url.searchParams.get('search') ?? ''
   const contactFilter = url.searchParams.get('contactFilter') ?? 'all'
   const sort = url.searchParams.get('sort') ?? 'updated_desc'
 
-  const rows = PHARMACIES.map(([name, address, phone, email], i) => ({
-    id: 9601 + i,
-    name,
-    address,
-    phone,
-    email,
-    distanceMiles: null,
-    created_at: demoTimestamp(-200 + i * 10, 10),
-    updated_at: demoTimestamp(-i * 3, 15 - (i % 5)),
-    linked_encounter_count: (i * 7) % 19,
-  }))
+  const rows = allPharmacies()
     .filter((r) => !search || [r.name, r.address, r.phone, r.email, String(r.id)].some((v) => contains(v, search)))
     .filter((r) =>
       contactFilter === 'with-contact'
@@ -432,6 +821,50 @@ function formRows() {
   ).sort((a, b) => a.name.localeCompare(b.name))
 }
 
+type FormRow = ReturnType<typeof formRows>[number]
+
+const allForms = (): FormRow[] => applyChanges('forms', formRows()).sort((a, b) => a.name.localeCompare(b.name))
+
+function createForm(body: unknown) {
+  const b = fieldsOf(body)
+  const name = text(b.name)
+  const html = typeof b.html === 'string' && b.html.trim() ? b.html : null
+  const tenantId = typeof b.tenant_id === 'number' ? b.tenant_id : null
+  if (!name || !html || !tenantId) return badRequest('Clinic, name and form content are required')
+  const at = nowIso()
+  const row: FormRow = {
+    id: nextDemoId(),
+    tenant_id: tenantId,
+    name,
+    is_active: b.is_active !== false,
+    html,
+    content_updated_at: at,
+    created_at: at,
+    updated_at: at,
+    updated_by: DEMO_ADMIN.uid,
+    updated_by_name: DEMO_ADMIN.name,
+  }
+  addDemoRow('forms', row)
+  return { success: true, data: row }
+}
+
+function updateForm(id: number, body: unknown) {
+  const row = allForms().find((f) => f.id === id)
+  if (!row) return notFound('Form not found')
+  const b = fieldsOf(body)
+  const at = nowIso()
+  const changes: Fields = { ...sent(b, ['name', 'is_active']), updated_at: at, updated_by: DEMO_ADMIN.uid, updated_by_name: DEMO_ADMIN.name }
+  if (typeof b.html === 'string' && b.html.trim()) Object.assign(changes, { html: b.html, content_updated_at: at })
+  patchDemoRow('forms', id, changes)
+  return { success: true, data: { ...row, ...changes } }
+}
+
+function deleteForm(id: number) {
+  if (!allForms().some((f) => f.id === id)) return notFound('Form not found')
+  removeDemoRow('forms', id)
+  return { success: true, id }
+}
+
 // ── Release logs ─────────────────────────────────────────────────────────────
 
 const RELEASE_LOGS: Array<[string, string, 'upcoming' | 'released', number]> = [
@@ -442,8 +875,10 @@ const RELEASE_LOGS: Array<[string, string, 'upcoming' | 'released', number]> = [
   ['Clinic manager role', 'Clinic owners can manage their own staff and see their numbers.', 'released', 0],
 ]
 
-function releaseLogRows(status: string | null): ReleaseLogRow[] {
-  return RELEASE_LOGS.map(([task, description, s, sort], i) => ({
+const allReleaseLogs = (): ReleaseLogRow[] =>
+  applyChanges(
+    'release_logs',
+    RELEASE_LOGS.map(([task, description, s, sort], i): ReleaseLogRow => ({
     id: `d0000000-0000-4000-8000-0000000e000${i + 1}`,
     task,
     description,
@@ -455,12 +890,54 @@ function releaseLogRows(status: string | null): ReleaseLogRow[] {
     created_at: demoTimestamp(-40 - i * 6, 10),
     updated_at: demoTimestamp(-5 - i, 12),
   }))
+  )
+
+function releaseLogRows(status: string | null): ReleaseLogRow[] {
+  return allReleaseLogs()
     .filter((r) => !status || r.status === status)
     .sort((a, b) =>
       status === 'released'
         ? (b.released_at ?? '').localeCompare(a.released_at ?? '')
         : a.sort_order - b.sort_order || b.created_at.localeCompare(a.created_at)
     )
+}
+
+function createReleaseLog(body: unknown) {
+  const b = fieldsOf(body)
+  const task = text(b.task)
+  if (!task) return badRequest('Task is required')
+  const status = b.status === 'released' ? 'released' : 'upcoming'
+  const at = nowIso()
+  const row: ReleaseLogRow = {
+    id: uuidFor(nextDemoId()),
+    task,
+    description: text(b.description),
+    status,
+    sort_order: Math.max(0, ...allReleaseLogs().map((r) => r.sort_order)) + 1,
+    created_by: DEMO_ADMIN.uid,
+    created_by_name: DEMO_ADMIN.name,
+    released_at: status === 'released' ? at : null,
+    created_at: at,
+    updated_at: at,
+  }
+  addDemoRow('release_logs', row)
+  return { success: true, data: row }
+}
+
+function updateReleaseLog(id: string, body: unknown) {
+  const row = allReleaseLogs().find((r) => r.id === id)
+  if (!row) return notFound('Release log not found')
+  const changes: Fields = { ...sent(fieldsOf(body), ['task', 'description', 'status']), updated_at: nowIso() }
+  if (changes.status === 'released' && row.status !== 'released') changes.released_at = nowIso()
+  if (changes.status === 'upcoming') changes.released_at = null
+  patchDemoRow('release_logs', id, changes)
+  return { success: true, data: { ...row, ...changes } }
+}
+
+function deleteReleaseLog(id: string) {
+  if (!allReleaseLogs().some((r) => r.id === id)) return notFound('Release log not found')
+  removeDemoRow('release_logs', id)
+  return { success: true, id }
 }
 
 // ── Support ──────────────────────────────────────────────────────────────────
@@ -582,10 +1059,64 @@ function supportTickets(): SupportTicket[] {
   })
 }
 
+/** Tickets with demo-mode status changes and replies. */
+function allTickets(): SupportTicket[] {
+  const replies = added<TicketMessage>('ticket_messages')
+  return supportTickets().map((t) => {
+    const extra = replies.filter((m) => m.ticket_id === t.id)
+    const messages = [...(t.messages ?? []), ...extra]
+    const last = extra.length ? extra[extra.length - 1]!.created_at : t.last_message_at
+    return { ...t, last_message_at: last, updated_at: last, ...(patch('tickets', t.id) as Partial<SupportTicket> | undefined), messages }
+  })
+}
+
+function updateTicket(id: string, body: unknown) {
+  const ticket = allTickets().find((t) => t.id === id)
+  if (!ticket) return notFound('Ticket not found')
+  const changes: Fields = { ...sent(fieldsOf(body), ['status', 'priority', 'assigned_to']), updated_at: nowIso() }
+  if (changes.assigned_to === undefined && !ticket.assigned_to && changes.status && changes.status !== 'open') {
+    Object.assign(changes, { assigned_to: DEMO_ADMIN.uid, assigned_to_name: DEMO_ADMIN.name })
+  }
+  patchDemoRow('tickets', id, changes)
+  const { messages: _messages, ...updated } = { ...ticket, ...changes }
+  return { ticket: updated }
+}
+
+/** Replies are sent as the demo admin, or as the demo doctor/nurse when viewing as one. */
+function replyToTicket(id: string, body: unknown) {
+  const ticket = allTickets().find((t) => t.id === id)
+  if (!ticket) return notFound('Ticket not found')
+  if (ticket.status === 'closed') return badRequest('Cannot reply to a closed ticket')
+  const content = text(fieldsOf(body).content)
+  if (!content) return badRequest('Invalid input')
+  const role = getDemoRole()
+  const staff = role === 'admin' ? null : DEMO_STAFF.find((s) => s.uid === DEMO_ROLE_STAFF_UID[role])
+  const message: TicketMessage = {
+    id: uuidFor(nextDemoId()),
+    ticket_id: id,
+    sender_id: staff?.uid ?? DEMO_ADMIN.uid,
+    sender_name: staff?.full_name ?? DEMO_ADMIN.name,
+    sender_role: staff?.role ?? 'admin',
+    content,
+    created_at: nowIso(),
+    attachments: [],
+  }
+  addDemoRow('ticket_messages', { ...message })
+  return json({ message }, 201)
+}
+
+/** Stand-in for the AI rewrite: tidies the draft without calling any service. */
+function improveText(body: unknown) {
+  const draft = text(fieldsOf(body).text) ?? ''
+  const tidy = draft.replace(/\s+/g, ' ')
+  const sentence = tidy.charAt(0).toUpperCase() + tidy.slice(1)
+  return { improved: /[.!?]$/.test(sentence) ? sentence : `${sentence}.` }
+}
+
 function listTickets(url: URL) {
   const status = url.searchParams.get('status')
   const priority = url.searchParams.get('priority')
-  const tickets = supportTickets()
+  const tickets = allTickets()
     .filter((t) => !status || t.status === status)
     .filter((t) => !priority || t.priority === priority)
     .sort((a, b) => b.last_message_at.localeCompare(a.last_message_at))
@@ -595,37 +1126,40 @@ function listTickets(url: URL) {
 
 // ── Routes ───────────────────────────────────────────────────────────────────
 
-const notFound = (error: string) =>
-  new Response(JSON.stringify({ error }), { status: 404, headers: { 'Content-Type': 'application/json' } })
-
 export const ADMINISTRATION_DEMO_ROUTES: DemoRoute[] = [
-  { path: /^\/api\/admin\/users$/, respond: () => ({ users: staffUsers(), locations: locationRows().map(({ id, title, address, location_code }) => ({ id, title, address, location_code })) }) },
+  {
+    path: /^\/api\/admin\/users$/,
+    respond: () => ({
+      users: allUsers().map(({ id: _id, ...user }) => user),
+      locations: allLocations().map(({ id, title, address, location_code }) => ({ id, title, address, location_code })),
+    }),
+  },
   {
     path: /^\/api\/admin\/signup-requests$/,
     respond: ({ url }) => {
       const status = url.searchParams.get('status') as SignupRequestStatus | null
-      return { data: SIGNUPS.filter((r) => !status || r.status === status) }
+      return { data: allSignups().filter((r) => !status || r.status === status) }
     },
   },
   { path: /^\/api\/admin\/audit$/, respond: ({ url }) => listAudit(url) },
   { path: /^\/api\/admin\/locations$/, respond: ({ url }) => listLocations(url) },
-  { path: /^\/api\/admin\/tenants$/, respond: () => ({ data: tenantRows() }) },
+  { path: /^\/api\/admin\/tenants$/, respond: () => ({ data: allTenants() }) },
   { path: /^\/api\/admin\/configurations$/, respond: () => ({ data: configurationRows() }) },
   {
     path: /^\/api\/services$/,
     respond: () => ({
-      services: adminServices()
+      services: allServices()
         .map(({ id, title_en, title_es }) => ({ id, title_en, title_es }))
         .sort((a, b) => (a.title_en ?? '').localeCompare(b.title_en ?? '')),
     }),
   },
-  { path: /^\/api\/admin\/services$/, respond: () => ({ data: adminServices() }) },
+  { path: /^\/api\/admin\/services$/, respond: () => ({ data: allServices() }) },
   { path: /^\/api\/pharmacies$/, respond: ({ url }) => listPharmacies(url) },
   {
     path: /^\/api\/admin\/forms$/,
     respond: ({ url }) => {
       const tenantId = Number(url.searchParams.get('tenant_id')) || null
-      return { data: formRows().filter((r) => !tenantId || r.tenant_id === tenantId) }
+      return { data: allForms().filter((r) => !tenantId || r.tenant_id === tenantId) }
     },
   },
   { path: /^\/api\/admin\/qr$/, respond: () => ({ rows: qrRows() }) },
@@ -637,8 +1171,57 @@ export const ADMINISTRATION_DEMO_ROUTES: DemoRoute[] = [
   {
     path: /^\/api\/support\/tickets\/([^/]+)$/,
     respond: ({ params }) => {
-      const ticket = supportTickets().find((t) => t.id === params[0])
+      const ticket = allTickets().find((t) => t.id === params[0])
       return ticket ? { ticket } : notFound('Ticket not found')
     },
   },
+  {
+    path: /^\/api\/admin\/locations\/(\d+)$/,
+    respond: ({ params }) => {
+      const row = allLocations().find((l) => l.id === Number(params[0]))
+      return row ? { data: row } : notFound('Location not found')
+    },
+  },
+  {
+    path: /^\/api\/admin\/locations\/(\d+)\/qr$/,
+    respond: ({ params }) => {
+      const row = qrRows().find((r) => r.id === Number(params[0]))
+      return row ? locationQr(row) : notFound('Location not found')
+    },
+  },
+  {
+    path: /^\/api\/admin\/configurations\/(\d+)$/,
+    respond: ({ params }) => {
+      const row = configurationRows().find((c) => c.location_id === Number(params[0]))
+      return row ? { data: row } : notFound('Location not found')
+    },
+  },
+
+  // Writes (applied to the demo store; see the top of this file)
+  { method: 'POST', path: /^\/api\/admin\/users$/, respond: ({ body }) => createUser(body) },
+  { method: 'PATCH', path: /^\/api\/admin\/users$/, respond: ({ body }) => updateUser(body) },
+  { method: 'DELETE', path: /^\/api\/admin\/users$/, respond: ({ body }) => deactivateUser(body) },
+  { method: 'PATCH', path: /^\/api\/admin\/signup-requests\/([^/]+)$/, respond: ({ params, body }) => editSignup(params[0]!, body) },
+  { method: 'POST', path: /^\/api\/admin\/signup-requests\/([^/]+)\/approve$/, respond: ({ params }) => approveSignup(params[0]!) },
+  { method: 'POST', path: /^\/api\/admin\/signup-requests\/([^/]+)\/reject$/, respond: ({ params, body }) => rejectSignup(params[0]!, body) },
+  { method: 'POST', path: /^\/api\/admin\/tenants$/, respond: ({ body }) => createTenant(body) },
+  { method: 'POST', path: /^\/api\/admin\/locations$/, respond: ({ body }) => createLocation(body) },
+  { method: 'PATCH', path: /^\/api\/admin\/locations\/(\d+)$/, respond: ({ params, body }) => updateLocation(Number(params[0]), body) },
+  { method: 'POST', path: /^\/api\/admin\/locations\/(\d+)\/qr$/, respond: ({ params }) => generateQr(Number(params[0])) },
+  { method: 'PUT', path: /^\/api\/admin\/configurations\/(\d+)$/, respond: ({ params, body }) => saveConfiguration(Number(params[0]), body) },
+  { method: 'POST', path: /^\/api\/admin\/services$/, respond: ({ body }) => createService(body) },
+  { method: 'PATCH', path: /^\/api\/admin\/services\/(\d+)$/, respond: ({ params, body }) => updateService(Number(params[0]), body) },
+  { method: 'DELETE', path: /^\/api\/admin\/services\/(\d+)$/, respond: ({ params }) => deleteService(Number(params[0])) },
+  { method: 'POST', path: /^\/api\/pharmacies$/, respond: ({ body }) => createPharmacy(body) },
+  { method: 'PATCH', path: /^\/api\/pharmacies\/(\d+)$/, respond: ({ params, body }) => updatePharmacy(Number(params[0]), body) },
+  { method: 'DELETE', path: /^\/api\/pharmacies\/(\d+)$/, respond: ({ params }) => deletePharmacy(Number(params[0])) },
+  { method: 'POST', path: /^\/api\/admin\/forms$/, respond: ({ body }) => createForm(body) },
+  { method: 'PATCH', path: /^\/api\/admin\/forms\/(\d+)$/, respond: ({ params, body }) => updateForm(Number(params[0]), body) },
+  { method: 'DELETE', path: /^\/api\/admin\/forms\/(\d+)$/, respond: ({ params }) => deleteForm(Number(params[0])) },
+  { method: 'POST', path: /^\/api\/admin\/release-logs$/, respond: ({ body }) => createReleaseLog(body) },
+  { method: 'PATCH', path: /^\/api\/admin\/release-logs\/([^/]+)$/, respond: ({ params, body }) => updateReleaseLog(params[0]!, body) },
+  { method: 'DELETE', path: /^\/api\/admin\/release-logs\/([^/]+)$/, respond: ({ params }) => deleteReleaseLog(params[0]!) },
+  { method: 'PATCH', path: /^\/api\/support\/tickets\/([^/]+)$/, respond: ({ params, body }) => updateTicket(params[0]!, body) },
+  { method: 'POST', path: /^\/api\/support\/tickets\/([^/]+)\/messages$/, respond: ({ params, body }) => replyToTicket(params[0]!, body) },
+  { method: 'POST', path: /^\/api\/support\/ai\/improve$/, respond: ({ body }) => improveText(body) },
 ]

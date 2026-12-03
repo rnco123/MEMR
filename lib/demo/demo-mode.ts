@@ -1,13 +1,17 @@
 'use client'
 
+import { DEMO_STORE_KEY } from '@/lib/demo/store'
+
 /**
  * Demo mode: the app runs against a fictional clinic instead of real data.
  *
  * An admin turns it on from the Demo tab and can then view the app as the admin,
  * a demo doctor or a demo nurse. While it is on, every /api request made from an
  * app page is answered in the browser (see lib/demo/answer.ts): reads come from
- * the fixtures in lib/demo/fixtures, writes are refused, and any read without a
- * fixture is refused too, so real records can never appear.
+ * the fixtures in lib/demo/fixtures, and any read without a fixture is refused,
+ * so real records can never appear. Writes are applied in this browser only
+ * (lib/demo/store.ts), so creating or editing works for the demo and never
+ * reaches the server.
  *
  * The switch lives in this browser only. A cookie tells the middleware to let
  * the admin open the doctor and nurse screens while a demo role is chosen.
@@ -27,7 +31,8 @@ const SESSION_CACHES = ['future_appointments_list']
 /** Pages whose API calls are answered from the fixtures while demo mode is on. */
 const DEMO_PAGES = [/^\/admin(\/|$)/, /^\/dashboard(\/|$)/, /^\/patient-file(\/|$)/]
 
-export const DEMO_WRITE_BLOCKED = 'Demo mode: changes are turned off.'
+/** Shown only for the few demo writes that cannot be simulated. */
+export const DEMO_WRITE_BLOCKED = 'Not available in demo mode.'
 export const DEMO_NOT_AVAILABLE = 'Not available in demo mode.'
 
 export type DemoRequest = {
@@ -83,6 +88,8 @@ export function setDemoMode(on: boolean, role: DemoRole = 'admin') {
     } else {
       window.localStorage.removeItem(STORAGE_KEY)
       window.localStorage.removeItem(ROLE_KEY)
+      // Leaving demo mode throws away everything created or changed in it.
+      window.localStorage.removeItem(DEMO_STORE_KEY)
     }
     for (const key of SESSION_CACHES) window.sessionStorage.removeItem(key)
   } catch {
@@ -94,7 +101,11 @@ export function setDemoMode(on: boolean, role: DemoRole = 'admin') {
   else window.location.assign(home)
 }
 
+/** JSON bodies as parsed JSON; form uploads as an object of their text fields (files are dropped). */
 function parseBody(body: BodyInit | null | undefined): unknown {
+  if (typeof FormData !== 'undefined' && body instanceof FormData) {
+    return Object.fromEntries([...body.entries()].filter(([, v]) => typeof v === 'string'))
+  }
   if (typeof body !== 'string') return null
   try {
     return JSON.parse(body)

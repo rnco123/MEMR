@@ -23,6 +23,7 @@ import {
   type DemoPatient,
   type DemoStaff,
 } from '@/lib/demo/fixtures/base'
+import { added, patch, patchDemoRow } from '@/lib/demo/store'
 
 export const SERVICE_TITLE_ES: Record<number, string> = {
   9201: 'Examen médico de inmigración (I-693)',
@@ -116,6 +117,108 @@ export const PAST_VISITS: Visit[] = DEMO_PATIENTS.flatMap((patient, i) =>
 export const FUTURE_VISITS: Visit[] = DEMO_PATIENTS.slice(12, 20).map((patient, i) =>
   visit(patient, 1 + ((i * 3) % 21), 9 + (i % 7), (i % 2) * 30, null, i)
 )
+
+// ── Demo-mode changes (lib/demo/store.ts) ───────────────────────────────────
+
+/**
+ * A visit created in demo mode (nurse walk-in, patient registration, assigning a
+ * provider to a booked-ahead appointment), stored under kind 'encounters'. The
+ * encounter detail fixtures read the same rows, so a created visit opens too.
+ */
+export type DemoEncounterRow = {
+  id: number
+  appointment_id: number
+  patient_id: number
+  location_id: number
+  doctor_id: number | null
+  status: EncounterStatus
+  service_id: number
+  appointment_date: string
+  appointment_time: string
+  onsite_type: 'onsite' | 'telemedicine'
+  pharmacy_id: number | null
+  chief_complaint: string | null
+  /** The walk-in intake form as sent, if any. */
+  intake: Record<string, unknown> | null
+  created_at: string
+  updated_at: string
+}
+
+/** Fixture patients plus patients registered in demo mode (kind 'patients'). */
+export function livePatients(): DemoPatient[] {
+  return [...DEMO_PATIENTS, ...added<DemoPatient>('patients')]
+}
+
+export const providerByDoctorId = (doctorId: number | null | undefined): DemoStaff | null =>
+  doctorId == null ? null : DEMO_STAFF.find((s) => s.doctor_id === doctorId) ?? null
+
+/**
+ * A fixture visit with demo-mode edits applied: date/time changes on its
+ * appointment (kind 'appointments', keyed by appointment id) and status or
+ * provider changes on its encounter (kind 'encounters', keyed by encounter id).
+ */
+function withChanges(v: Visit): Visit {
+  const appt = patch('appointments', v.appointmentId)
+  const enc = v.encounterId != null ? patch('encounters', v.encounterId) : undefined
+  if (!appt && !enc) return v
+  const next = { ...v }
+  if (typeof appt?.appointment_date === 'string') next.date = appt.appointment_date
+  if (typeof appt?.appointment_time === 'string') next.time = appt.appointment_time
+  if (typeof enc?.status === 'string') next.status = enc.status as EncounterStatus
+  if (enc && 'doctor_id' in enc) next.provider = providerByDoctorId(enc.doctor_id as number | null)
+  const touched = [enc?.updated_at, appt?.updated_at].filter((t): t is string => typeof t === 'string').sort().pop()
+  if (touched) next.activityAt = touched
+  return next
+}
+
+function visitFromRow(row: DemoEncounterRow, patients: DemoPatient[]): Visit | null {
+  const patient = patients.find((p) => p.id === row.patient_id)
+  if (!patient) return null
+  return {
+    appointmentId: row.appointment_id,
+    encounterId: row.id,
+    patient,
+    date: row.appointment_date,
+    time: row.appointment_time,
+    createdAt: row.created_at,
+    activityAt: row.updated_at,
+    serviceId: row.service_id,
+    status: row.status,
+    provider: providerByDoctorId(row.doctor_id),
+  }
+}
+
+/**
+ * Every visit as demo mode currently sees it: fixture visits with their edits,
+ * minus appointments that a created encounter now stands for, plus created visits.
+ */
+export function liveVisits(): Visit[] {
+  const created = added<DemoEncounterRow>('encounters')
+  const replaced = new Set(created.map((r) => r.appointment_id))
+  const patients = livePatients()
+  return [
+    ...[...ACTIVE_VISITS, ...PAST_VISITS, ...FUTURE_VISITS].filter((v) => !replaced.has(v.appointmentId)).map(withChanges),
+    ...created.map((r) => visitFromRow(r, patients)).filter((v): v is Visit => v != null),
+  ]
+}
+
+/** Today's board, as `isFlowboardActiveRow`: dated today or earlier and not completed. */
+export const liveActiveVisits = () => {
+  const today = demoDate(0)
+  return liveVisits().filter((v) => v.date <= today && v.status !== 'completed')
+}
+
+/** Booked ahead (Appointments tab), as `isFutureFlowboardRow`: dated after today. */
+export const liveFutureVisits = () => {
+  const today = demoDate(0)
+  return liveVisits().filter((v) => v.date > today)
+}
+
+/** Everything up to today: the visit history lists and counts draw from these. */
+export const liveVisitsToDate = () => {
+  const today = demoDate(0)
+  return liveVisits().filter((v) => v.date <= today)
+}
 
 export function flowboardRow(v: Visit): FlowboardRow {
   const location = demoLocation(v.patient.location_id)
@@ -227,6 +330,38 @@ export const QUEUE_ROWS: AdminPrescriptionReadyRow[] = (() => {
   })
 })()
 
+/**
+ * Queue rows with demo-mode changes: rows other demo writes add under kind 'queue'
+ * (a prescription sent to the admin), and "send to pharmacy" status changes kept
+ * per encounter under kind 'queue_status'.
+ */
+const queueRows = (): AdminPrescriptionReadyRow[] =>
+  [...QUEUE_ROWS, ...added<AdminPrescriptionReadyRow>('queue')].map((r) => {
+    const changed = patch('queue_status', r.encounter_id)
+    return changed ? { ...r, ...changed } : r
+  })
+
+/** PATCH /api/admin/prescription-ready/encounter/:id — moves every row of the encounter. */
+function setQueueStatus(encounterId: number, body: unknown) {
+  const status = (body as { admin_status?: unknown } | null)?.admin_status
+  if (status !== 'pending' && status !== 'sent_to_pharmacy') {
+    return new Response(JSON.stringify({ error: 'Invalid admin status' }), { status: 400, headers: { 'Content-Type': 'application/json' } })
+  }
+  const rows = queueRows().filter((r) => r.encounter_id === encounterId)
+  if (!rows.length) {
+    return new Response(JSON.stringify({ error: 'No prescriptions in queue for this encounter' }), { status: 404, headers: { 'Content-Type': 'application/json' } })
+  }
+  const at = new Date().toISOString()
+  const sent = status === 'sent_to_pharmacy'
+  patchDemoRow('queue_status', encounterId, {
+    admin_status: status,
+    admin_status_updated_at: at,
+    admin_status_updated_by: sent ? '00000000-0000-4000-8000-0000000000ad' : null,
+    admin_status_updated_by_name: sent ? ADMIN_NAME : null,
+  })
+  return { success: true, encounter_id: encounterId, admin_status: status, updated_count: rows.length, admin_status_updated_at: at }
+}
+
 function prescriptionQueue(url: URL) {
   const sp = url.searchParams
   const status = sp.get('status')
@@ -236,7 +371,7 @@ function prescriptionQueue(url: URL) {
   const locationIds = new Set((sp.get('location_ids') ?? sp.get('location_id') ?? '').split(',').filter(Boolean).map(Number))
   const today = demoDate(0)
 
-  const base = QUEUE_ROWS.filter((r) => {
+  const base = queueRows().filter((r) => {
     if ((status === 'pending' || status === 'sent_to_pharmacy') && r.admin_status !== status) return false
     if (date === 'today' && r.sent_to_admin_at.slice(0, 10) !== today) return false
     if (date === 'this_month' && r.sent_to_admin_at.slice(0, 7) !== today.slice(0, 7)) return false
@@ -287,18 +422,18 @@ function adminStats() {
     totalAuditEvents: 18432,
     todayEvents: 214,
     totalLocations: DEMO_LOCATIONS.length,
-    totalPatients: DEMO_PATIENTS.length,
-    patientsWithLocation: DEMO_PATIENTS.length,
+    totalPatients: livePatients().length,
+    patientsWithLocation: livePatients().length,
     patientsUnassigned: 0,
-    totalAppointments: ACTIVE_VISITS.length + PAST_VISITS.length + FUTURE_VISITS.length,
-    activeEncounters: ACTIVE_VISITS.length,
+    totalAppointments: liveVisits().length,
+    activeEncounters: liveActiveVisits().filter((v) => v.encounterId != null).length,
     totalPharmacies: DEMO_PHARMACIES.length,
     locationBreakdown: DEMO_LOCATIONS.map((l) => ({
       id: l.id,
       title: l.title,
       location_code: l.location_code,
       address: l.address,
-      patientCount: DEMO_PATIENTS.filter((p) => p.location_id === l.id).length,
+      patientCount: livePatients().filter((p) => p.location_id === l.id).length,
       staffCount: DEMO_STAFF.filter((s) => s.location_ids.includes(l.id)).length,
     })),
     recentLogins: logins.sort((a, b) => b.created_at.localeCompare(a.created_at)),
@@ -315,8 +450,8 @@ function adminStats() {
 // ── Patient history ─────────────────────────────────────────────────────────
 
 function patientsHistory() {
-  const visits = [...ACTIVE_VISITS, ...PAST_VISITS]
-  const rows = DEMO_PATIENTS.map((p, i) => {
+  const visits = liveVisitsToDate()
+  const rows = livePatients().map((p, i) => {
     const mine = visits.filter((v) => v.patient.id === p.id)
     const last = mine.map((v) => `${v.date}T${v.time}`).sort().pop() ?? null
     const first = mine.map((v) => v.date).sort()[0] ?? demoDate(-30)
@@ -646,9 +781,14 @@ export const CLINICAL_DEMO_ROUTES: DemoRoute[] = [
   { path: /^\/api\/admin\/stats$/, respond: () => adminStats() },
   { path: /^\/api\/admin\/prescription-ready$/, respond: ({ url }) => prescriptionQueue(url) },
   {
+    method: 'PATCH',
+    path: /^\/api\/admin\/prescription-ready\/encounter\/(\d+)$/,
+    respond: ({ params, body }) => setQueueStatus(Number(params[0]), body),
+  },
+  {
     path: /^\/api\/admin\/flowboard$/,
     respond: () => ({
-      data: ACTIVE_VISITS.map(flowboardRow).sort(byActivityDesc),
+      data: liveActiveVisits().map(flowboardRow).sort(byActivityDesc),
       locations: DEMO_LOCATIONS.filter((l) => l.is_active).map(({ id, title }) => ({ id, title })),
     }),
   },
@@ -657,7 +797,7 @@ export const CLINICAL_DEMO_ROUTES: DemoRoute[] = [
     path: /^\/api\/clinical\/flowboard$/,
     respond: ({ url }) => {
       const filter = locationFilter(url)
-      const visits = url.searchParams.get('scope') === 'future' ? FUTURE_VISITS : ACTIVE_VISITS
+      const visits = url.searchParams.get('scope') === 'future' ? liveFutureVisits() : liveActiveVisits()
       return { data: visits.map(flowboardRow).filter((r) => !filter || filter.has(r.location_id!)).sort(byActivityDesc) }
     },
   },

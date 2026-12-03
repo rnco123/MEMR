@@ -4,7 +4,6 @@ import type { AvailableDoctorRow } from '@/lib/doctors/load-available-doctors'
 import type { PharmacyRecord } from '@/lib/pharmacies/normalize'
 import {
   DEMO_LOCATIONS,
-  DEMO_PATIENTS,
   DEMO_ROLE_STAFF_UID,
   DEMO_SERVICES,
   DEMO_STAFF,
@@ -13,15 +12,20 @@ import {
   type DemoPatient,
 } from '@/lib/demo/fixtures/base'
 import {
-  ACTIVE_VISITS,
   CLINICAL_DEMO_ROUTES,
-  FUTURE_VISITS,
   MEDICATIONS,
-  PAST_VISITS,
   byActivityDesc,
   flowboardRow,
+  liveActiveVisits,
+  liveFutureVisits,
+  livePatients,
+  liveVisits,
+  liveVisitsToDate,
+  type DemoEncounterRow,
   type Visit,
 } from '@/lib/demo/fixtures/clinical'
+import { addDemoRow, added, nextDemoId, patch, patchDemoRow } from '@/lib/demo/store'
+import type { SupportTicket, TicketMessage, TicketPriority } from '@/lib/support/types'
 import { ADMINISTRATION_DEMO_ROUTES, PHARMACIES } from '@/lib/demo/fixtures/administration'
 
 /**
@@ -114,7 +118,7 @@ function clinicalFlowboard(req: DemoRequest) {
   if (mode === 'doctor' && staff !== DEMO_DOCTOR) return json({ error: 'Forbidden' }, 403)
   if (mode === 'nurse' && staff !== DEMO_NURSE) return json({ error: 'Forbidden' }, 403)
 
-  const visits = (future ? FUTURE_VISITS : ACTIVE_VISITS).filter((v) => {
+  const visits = (future ? liveFutureVisits() : liveActiveVisits()).filter((v) => {
     if (!inScope(scope, v.patient.location_id)) return false
     if (!future && mode === 'doctor') return v.provider?.doctor_id === staff.doctor_id
     return true
@@ -130,8 +134,8 @@ function clinicalStats(url: URL) {
   const staff = currentStaff()
   const scope = scopeLocations(url)
   if (scope && scope.size === 0) return { totalPatients: 0, totalConsultations: 0 }
-  const patientIds = new Set(DEMO_PATIENTS.filter((p) => inScope(scope, p.location_id)).map((p) => p.id))
-  const encounters = [...ACTIVE_VISITS, ...PAST_VISITS].filter((v) => v.encounterId != null && patientIds.has(v.patient.id))
+  const patientIds = new Set(livePatients().filter((p) => inScope(scope, p.location_id)).map((p) => p.id))
+  const encounters = liveVisitsToDate().filter((v) => v.encounterId != null && patientIds.has(v.patient.id))
   const totalConsultations =
     staff === DEMO_DOCTOR
       ? encounters.filter((v) => v.provider?.doctor_id === staff.doctor_id && CONSULTATION_DONE.has(v.status!)).length
@@ -146,8 +150,8 @@ function upcomingAppointments() {
   const staff = currentStaff()
   if (staff !== DEMO_DOCTOR) return json({ error: 'Forbidden' }, 403)
   const today = demoDate(0)
-  const data: UpcomingAppointmentRow[] = [...ACTIVE_VISITS, ...PAST_VISITS]
-    .filter((v) => v.provider?.doctor_id === staff.doctor_id && v.date >= today)
+  const data: UpcomingAppointmentRow[] = liveVisits()
+    .filter((v) => v.provider?.doctor_id === staff.doctor_id && v.date >= today && v.status !== 'completed')
     .sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time))
     .slice(0, 5)
     .map((v) => ({
@@ -162,9 +166,14 @@ function upcomingAppointments() {
   return { data }
 }
 
-/** The availability switch on the doctor home page; kept for this page load only. */
-let doctorAvailable = true
-let availabilityUpdatedAt = demoTimestamp(0, 8, 0)
+/** The availability switch on the doctor home page, kept in the demo store (kind 'doctor_availability'). */
+function myAvailability() {
+  const saved = patch('doctor_availability', DEMO_DOCTOR.doctor_id!)
+  return {
+    is_available: typeof saved?.is_available === 'boolean' ? saved.is_available : true,
+    updated_at: typeof saved?.updated_at === 'string' ? saved.updated_at : demoTimestamp(0, 8, 0),
+  }
+}
 
 function availability(url: URL) {
   const requested = url.searchParams.get('doctor_id')
@@ -174,8 +183,8 @@ function availability(url: URL) {
   return {
     data: {
       doctor_id: doctor.doctor_id,
-      is_available: isMe ? doctorAvailable : doctor.uid !== DEMO_STAFF[1]!.uid,
-      updated_at: isMe ? availabilityUpdatedAt : demoTimestamp(0, 8, 30),
+      is_available: isMe ? myAvailability().is_available : doctor.uid !== DEMO_STAFF[1]!.uid,
+      updated_at: isMe ? myAvailability().updated_at : demoTimestamp(0, 8, 30),
     },
   }
 }
@@ -183,12 +192,10 @@ function availability(url: URL) {
 function toggleAvailability(body: unknown) {
   if (currentStaff() !== DEMO_DOCTOR) return json({ error: 'Forbidden' }, 403)
   const next = (body as { is_available?: unknown } | null)?.is_available
-  doctorAvailable = typeof next === 'boolean' ? next : !doctorAvailable
-  availabilityUpdatedAt = new Date().toISOString()
-  return {
-    success: true,
-    data: { doctor_id: DEMO_DOCTOR.doctor_id, is_available: doctorAvailable, updated_at: availabilityUpdatedAt },
-  }
+  const is_available = typeof next === 'boolean' ? next : !myAvailability().is_available
+  const updated_at = new Date().toISOString()
+  patchDemoRow('doctor_availability', DEMO_DOCTOR.doctor_id!, { is_available, updated_at })
+  return { success: true, data: { doctor_id: DEMO_DOCTOR.doctor_id, is_available, updated_at } }
 }
 
 // ── Nurse flowboard: providers to assign ─────────────────────────────────────
@@ -207,7 +214,7 @@ function availableDoctors() {
       full_name: s.full_name,
       email: s.email,
       specialty: SPECIALTY[s.role] ?? null,
-      is_available: s === DEMO_DOCTOR ? doctorAvailable : true,
+      is_available: s === DEMO_DOCTOR ? myAvailability().is_available : true,
     }))
     .filter((d) => d.is_available)
     .sort((a, b) => a.full_name.localeCompare(b.full_name))
@@ -219,7 +226,7 @@ function availableDoctors() {
 const PAGE_SIZE = 10
 const createdAt = (p: DemoPatient) => `${demoDate(-140 + ((p.id * 7) % 60))}T15:00:00.000Z`
 const source = (p: DemoPatient) => (p.id % 3 === 0 ? 'Direct' : 'QR')
-const ALL_VISITS = (): Visit[] => [...ACTIVE_VISITS, ...PAST_VISITS]
+const ALL_VISITS = (): Visit[] => liveVisitsToDate()
 
 /** Mirrors /api/clinical/patients-history: 10 per page, search, gender and sort. */
 function clinicalPatientsHistory(url: URL) {
@@ -232,7 +239,7 @@ function clinicalPatientsHistory(url: URL) {
   if (scope && scope.size === 0) return { rows: [], total: 0, page }
 
   const visits = ALL_VISITS()
-  const rows = DEMO_PATIENTS.filter((p) => inScope(scope, p.location_id))
+  const rows = livePatients().filter((p) => inScope(scope, p.location_id))
     .filter((p) => !search || matchesSearch(p, search))
     .filter((p) => gender === 'all' || p.gender === gender)
     .map((p) => {
@@ -277,7 +284,7 @@ function nursePatientSearch(url: URL) {
   const scope = scopeLocations(url)
   if (scope && scope.size === 0) return { patients: [], showAll }
 
-  const patients = DEMO_PATIENTS.filter((p) => inScope(scope, p.location_id))
+  const patients = livePatients().filter((p) => inScope(scope, p.location_id))
     .filter((p) => !search || matchesSearch(p, search))
     .filter((p) => {
       if (!hasDob) return true
@@ -478,7 +485,421 @@ function doctorPrescriptions() {
         patients: { first_name: v.patient.first_name, last_name: v.patient.last_name },
       }))
     })
-  return { data }
+  const patients = livePatients()
+  const recorded = added<DemoRxRow>('prescriptions')
+    .filter((rx) => rx.prescriber_doctor_id === staff.doctor_id)
+    .map((rx) => {
+      const p = patients.find((pt) => pt.id === rx.patient_id)
+      return { ...rx, external_rx_id: null, patients: p ? { first_name: p.first_name, last_name: p.last_name } : null }
+    })
+  return { data: [...recorded.reverse(), ...data] }
+}
+
+// ── Demo-mode writes from the list screens (kept in lib/demo/store.ts) ───────
+
+type Body = Record<string, unknown>
+const asBody = (body: unknown): Body => (body && typeof body === 'object' && !Array.isArray(body) ? (body as Body) : {})
+const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null)
+const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() && Number.isFinite(Number(v)) ? Number(v) : null)
+const nowIso = () => new Date().toISOString()
+/** HH:MM or HH:MM:SS → HH:MM:SS, like the routes' `normalizeTime`. */
+const timeOf = (v: unknown, fallback: string) => {
+  const t = str(v)
+  if (!t) return fallback
+  return /^\d{1,2}:\d{2}$/.test(t) ? `${t.padStart(5, '0')}:00` : t
+}
+const nowTime = () => {
+  const d = new Date()
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:00`
+}
+const ZIP_BY_LOCATION: Record<number, string> = { 9101: '77002', 9102: '77007', 9103: '77058', 9104: '77503' }
+
+/** Creates a visit (appointment + encounter) the way the walk-in and registration routes do. */
+function createVisit(input: {
+  patient: DemoPatient
+  locationId: number
+  serviceId: number
+  date: string
+  time: string
+  onsite: 'onsite' | 'telemedicine'
+  pharmacyId: number | null
+  intake: Body | null
+  doctorId?: number | null
+  status?: DemoEncounterRow['status']
+  appointmentId?: number
+}): DemoEncounterRow {
+  const at = nowIso()
+  return addDemoRow<DemoEncounterRow>('encounters', {
+    id: nextDemoId(),
+    appointment_id: input.appointmentId ?? nextDemoId(),
+    patient_id: input.patient.id,
+    location_id: input.locationId,
+    doctor_id: input.doctorId ?? null,
+    status: input.status ?? 'appointment_initiated',
+    service_id: input.serviceId,
+    appointment_date: input.date,
+    appointment_time: input.time,
+    onsite_type: input.onsite,
+    pharmacy_id: input.pharmacyId,
+    chief_complaint: str(input.intake?.chief_complaint),
+    intake: input.intake,
+    created_at: at,
+    updated_at: at,
+  })
+}
+
+const createdEncounter = (encounterId: number) => added<DemoEncounterRow>('encounters').find((r) => r.id === encounterId)
+
+/** POST /api/nurse/walk-in: a new visit for an existing patient. */
+function nurseWalkIn(body: unknown) {
+  if (currentStaff() === DEMO_DOCTOR) return json({ error: 'Forbidden' }, 403)
+  const b = asBody(body)
+  const patient = livePatients().find((p) => p.id === num(b.patient_id))
+  if (!patient) return json({ error: 'Patient not found' }, 404)
+  const locationId = num(b.location_id) ?? patient.location_id
+  const staff = currentStaff()
+  if (staff && !staff.location_ids.includes(locationId)) {
+    return json({ error: 'Patient is outside your assigned locations' }, 403)
+  }
+  const date = str(b.appointment_date)
+  if (!date) return json({ error: 'appointment_date is required' }, 400)
+  const intake = b.intake && typeof b.intake === 'object' ? (b.intake as Body) : null
+  const row = createVisit({
+    patient,
+    locationId,
+    serviceId: num(b.service_id) ?? DEMO_SERVICES[0]!.id,
+    date,
+    time: timeOf(b.appointment_time, nowTime()),
+    onsite: b.onsite_type === 'telemedicine' ? 'telemedicine' : 'onsite',
+    pharmacyId: num(b.pharmacy_id),
+    intake,
+  })
+  return {
+    success: true,
+    data: { patient_id: patient.id, appointment_id: row.appointment_id, encounter_id: row.id, intake_id: intake ? nextDemoId() : null },
+  }
+}
+
+/** POST /api/nurse/patients: registers a patient and opens today's visit for them. */
+function nurseRegisterPatient(body: unknown) {
+  if (currentStaff() === DEMO_DOCTOR) return json({ error: 'Forbidden' }, 403)
+  const b = asBody(body)
+  const firstName = str(b.first_name)
+  const lastName = str(b.last_name)
+  if (!firstName || !lastName) return json({ error: 'First and last name are required' }, 400)
+  const locationId = num(b.location_id)
+  const staff = currentStaff()
+  if (locationId == null || (staff && !staff.location_ids.includes(locationId))) {
+    return json({ error: 'Location is outside your assigned clinics' }, 403)
+  }
+  const serviceId = num(b.service_id)
+  if (!DEMO_SERVICES.some((sv) => sv.id === serviceId)) return json({ error: 'Selected treatment / service was not found' }, 400)
+  const location = DEMO_LOCATIONS.find((l) => l.id === locationId)!
+  const id = nextDemoId()
+  const patient = addDemoRow<DemoPatient & Body>('patients', {
+    id,
+    patient_code: `PAT-${location.location_code}-${id}`,
+    first_name: firstName,
+    last_name: lastName,
+    gender: b.gender === 'male' ? 'male' : 'female',
+    date_of_birth: str(b.date_of_birth) ?? '1990-01-01',
+    email: str(b.email) ?? '',
+    phone: str(b.phone) ?? '',
+    location_id: locationId,
+    street_address: str(b.street_address),
+    state: str(b.state),
+    zip_code: str(b.zip_code) ?? ZIP_BY_LOCATION[locationId] ?? null,
+    created_by_source: 'Direct',
+    created_at: nowIso(),
+  })
+  const row = createVisit({
+    patient,
+    locationId,
+    serviceId: serviceId!,
+    date: demoDate(0),
+    time: nowTime(),
+    onsite: 'onsite',
+    pharmacyId: num(b.pharmacy_id),
+    intake: null,
+  })
+  return json({ patient, appointment_id: row.appointment_id, intake_id: null, encounter_id: row.id }, 201)
+}
+
+/** POST /api/nurse/batch-assign-provider: assigns a provider to visits that have none. */
+function batchAssignProvider(body: unknown) {
+  if (currentStaff() === DEMO_DOCTOR) return json({ error: 'Forbidden' }, 403)
+  const b = asBody(body)
+  const doctorId = num(b.doctor_id)
+  if (!DEMO_STAFF.some((st) => st.doctor_id != null && st.doctor_id === doctorId)) return json({ error: 'Doctor not found' }, 400)
+  const ids = Array.isArray(b.appointment_ids) ? [...new Set(b.appointment_ids.map(num).filter((n): n is number => n != null))] : []
+  if (ids.length === 0) return json({ error: 'appointment_ids is required' }, 400)
+  const date = str(b.appointment_date)
+  const time = str(b.appointment_time) ? timeOf(b.appointment_time, nowTime()) : null
+  const staff = currentStaff()
+  const visits = liveVisits()
+  const results = ids.map((appointmentId) => {
+    const visit = visits.find((v) => v.appointmentId === appointmentId)
+    if (!visit) return { appointmentId, success: false, error: 'Appointment not found' }
+    if (staff && !staff.location_ids.includes(visit.patient.location_id)) {
+      return { appointmentId, success: false, error: 'Appointment is outside your assigned locations' }
+    }
+    if (visit.provider) return { appointmentId, success: false, error: 'A provider is already assigned to this visit' }
+    const at = nowIso()
+    let encounterId = visit.encounterId
+    if (encounterId == null) {
+      // A booked-ahead appointment with no encounter yet: assigning creates one.
+      encounterId = createVisit({
+        patient: visit.patient,
+        locationId: visit.patient.location_id,
+        serviceId: visit.serviceId,
+        date: date ?? visit.date,
+        time: time ?? visit.time,
+        onsite: visit.serviceId === 9203 ? 'telemedicine' : 'onsite',
+        pharmacyId: null,
+        intake: null,
+        doctorId,
+        status: 'provider_assigned',
+        appointmentId,
+      }).id
+    } else {
+      patchDemoRow('encounters', encounterId, { doctor_id: doctorId, status: 'provider_assigned', updated_at: at })
+      if (date || time) moveAppointment(appointmentId, { ...(date && { appointment_date: date }), ...(time && { appointment_time: time }) })
+    }
+    return { appointmentId, success: true, encounterId }
+  })
+  const assigned = results.filter((r) => r.success).length
+  return { success: assigned === results.length, assigned, failed: results.length - assigned, results }
+}
+
+/** Changes an appointment's date/time, on the created visit row or as a fixture patch. */
+function moveAppointment(appointmentId: number, fields: { appointment_date?: string; appointment_time?: string }) {
+  const updated_at = nowIso()
+  const created = added<DemoEncounterRow>('encounters').find((r) => r.appointment_id === appointmentId)
+  if (created) patchDemoRow('encounters', created.id, { ...fields, updated_at })
+  else patchDemoRow('appointments', appointmentId, { ...fields, updated_at })
+}
+
+/** POST /api/appointments/:id/move-to-flowboard: brings a booked-ahead visit to today's board. */
+function moveToFlowboard(appointmentId: number) {
+  if (!Number.isFinite(appointmentId) || appointmentId <= 0) return json({ error: 'Invalid appointment id' }, 400)
+  const visit = liveVisits().find((v) => v.appointmentId === appointmentId)
+  if (!visit) return json({ error: 'Appointment not found' }, 404)
+  const today = demoDate(0)
+  if (!(visit.date > today)) return json({ error: 'Only future appointments can be moved to the waiting room' }, 400)
+  const staff = currentStaff()
+  if (staff && !staff.location_ids.includes(visit.patient.location_id)) return json({ error: 'Forbidden' }, 403)
+  moveAppointment(appointmentId, { appointment_date: today })
+  return { data: { appointment_id: appointmentId, appointment_date: today, previous_appointment_date: visit.date } }
+}
+
+const ENCOUNTER_STATUSES = new Set([
+  'appointment_initiated',
+  'provider_assigned',
+  'vitals_assessed',
+  'in_consultation',
+  'consultation_concluded',
+  'final_review',
+  'completed',
+])
+
+/** PATCH /api/encounters/:id/status (start consultation, final review, …). */
+function setEncounterStatus(encounterId: number, body: unknown) {
+  const status = str(asBody(body).status)
+  if (!status || !ENCOUNTER_STATUSES.has(status)) return json({ error: 'Invalid encounter status' }, 400)
+  const visit = liveVisits().find((v) => v.encounterId === encounterId)
+  if (!visit) return json({ error: 'Encounter not found' }, 404)
+  patchDemoRow('encounters', encounterId, { status, updated_at: nowIso() })
+  return { success: true, data: { id: encounterId, status } }
+}
+
+/** POST /api/encounters/batch-complete: physicians close finished visits from the board. */
+function batchComplete(body: unknown) {
+  const staff = currentStaff()
+  if (staff && staff.doctor_id == null) return json({ error: 'Only physicians can complete encounters' }, 403)
+  const ids = asBody(body).encounter_ids
+  const encounterIds = Array.isArray(ids) ? [...new Set(ids.map(num).filter((n): n is number => n != null))] : []
+  if (encounterIds.length === 0) return json({ error: 'encounter_ids is required' }, 400)
+  const visits = liveVisits()
+  const results = encounterIds.map((encounterId) => {
+    const visit = visits.find((v) => v.encounterId === encounterId)
+    if (!visit) return { encounterId, success: false, error: 'Encounter not found' }
+    if (staff && visit.provider?.doctor_id !== staff.doctor_id) return { encounterId, success: false, error: 'Forbidden' }
+    patchDemoRow('encounters', encounterId, { status: 'completed', updated_at: nowIso() })
+    return { encounterId, success: true }
+  })
+  const completed = results.filter((r) => r.success).length
+  return { success: completed === results.length, completed, failed: results.length - completed, results }
+}
+
+/** Prescriptions written in demo mode (kind 'prescriptions'), shaped like EncounterRxRow. */
+type DemoRxRow = {
+  id: number
+  patient_id: number
+  encounter_id: number | null
+  prescriber_doctor_id: number
+  medication_name: string
+  dosage: string | null
+  instructions: string | null
+  quantity: string | null
+  refills: number
+  status: string
+  notes: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** POST /api/prescriptions (doctor's prescriptions page). */
+function recordPrescription(body: unknown) {
+  const staff = currentStaff()
+  if (staff !== DEMO_DOCTOR) return json({ error: 'Physicians only' }, 403)
+  const b = asBody(body)
+  const patient = livePatients().find((p) => p.id === num(b.patient_id))
+  if (!patient) return json({ error: 'Patient not found' }, 404)
+  const medication = str(b.medication_name)
+  if (!medication) return json({ error: 'medication_name is required' }, 400)
+  const at = nowIso()
+  const data = addDemoRow<DemoRxRow>('prescriptions', {
+    id: nextDemoId(),
+    patient_id: patient.id,
+    encounter_id: num(b.encounter_id),
+    prescriber_doctor_id: staff.doctor_id!,
+    medication_name: medication,
+    dosage: str(b.dosage),
+    instructions: str(b.instructions),
+    quantity: str(b.quantity),
+    refills: num(b.refills) ?? 0,
+    status: 'recorded',
+    notes: str(b.notes),
+    created_at: at,
+    updated_at: at,
+  })
+  return { success: true, data }
+}
+
+// ── Demo-mode support tickets (kinds 'tickets' and 'ticket_messages') ─────────
+
+type DemoTicketMessage = Omit<TicketMessage, 'attachments'>
+
+function messagesFor(ticketId: string): TicketMessage[] {
+  return added<DemoTicketMessage>('ticket_messages')
+    .filter((m) => m.ticket_id === ticketId)
+    .map((m) => ({ ...m, attachments: [] }))
+}
+
+/** A ticket with its demo-mode status change and replies applied. */
+function withTicketChanges<T extends SupportTicket>(ticket: T): T {
+  const changes = patch('tickets', ticket.id)
+  const replies = messagesFor(ticket.id)
+  const last = replies.map((m) => m.created_at).sort().pop()
+  return {
+    ...ticket,
+    ...(changes ?? {}),
+    ...(last && last > ticket.last_message_at ? { last_message_at: last, updated_at: last } : {}),
+    ...(ticket.messages ? { messages: [...ticket.messages, ...replies.filter((r) => !ticket.messages!.some((m) => m.id === r.id))] } : {}),
+  }
+}
+
+/** POST /api/support/tickets from the staff support page or the bug button. */
+function createTicket(body: unknown) {
+  const staff = currentStaff()
+  if (!staff) return null
+  const b = asBody(body)
+  const at = nowIso()
+  const id = `demo-ticket-${nextDemoId()}`
+  const priority = (['low', 'normal', 'high', 'urgent'] as const).includes(b.priority as TicketPriority) ? (b.priority as TicketPriority) : 'normal'
+  const ticket: SupportTicket = {
+    id,
+    subject: str(b.subject) ?? 'Support request',
+    status: 'open',
+    priority,
+    source: b.source === 'floating_button' ? 'floating_button' : 'support_page',
+    created_by: staff.uid,
+    created_by_name: staff.full_name,
+    created_by_email: staff.email,
+    created_by_role: staff.role,
+    page_url: str(b.page_url),
+    device_type: 'desktop',
+    browser: null,
+    os: null,
+    user_agent: null,
+    assigned_to: null,
+    assigned_to_name: null,
+    last_message_at: at,
+    created_at: at,
+    updated_at: at,
+  }
+  addDemoRow('tickets', ticket as unknown as Body)
+  const message = addDemoRow<DemoTicketMessage>('ticket_messages', {
+    id: `demo-msg-${nextDemoId()}`,
+    ticket_id: id,
+    sender_id: staff.uid,
+    sender_name: staff.full_name,
+    sender_role: staff.role,
+    content: str(b.content) ?? '',
+    created_at: at,
+  })
+  return json({ ticket, message: { ...message, attachments: [] } }, 201)
+}
+
+function findStaffTicket(req: DemoRequest, id: string): SupportTicket | null {
+  const own = added<SupportTicket>('tickets').find((t) => t.id === id)
+  if (own) return own
+  const result = delegate(ADMINISTRATION_DEMO_ROUTES, { ...req, method: 'GET', url: new URL(`/api/support/tickets/${id}`, req.url) })
+  return result instanceof Response ? null : (result as { ticket: SupportTicket }).ticket
+}
+
+/** POST /api/support/tickets/:id/messages */
+function replyToTicket(req: DemoRequest, id: string) {
+  const staff = currentStaff()
+  if (!staff) return null
+  const ticket = findStaffTicket(req, id)
+  if (!ticket) return json({ error: 'Ticket not found' }, 404)
+  if (ticket.created_by !== staff.uid) return json({ error: 'Unauthorized' }, 403)
+  if (withTicketChanges(ticket).status === 'closed') return json({ error: 'Cannot reply to a closed ticket' }, 400)
+  const message = addDemoRow<DemoTicketMessage>('ticket_messages', {
+    id: `demo-msg-${nextDemoId()}`,
+    ticket_id: id,
+    sender_id: staff.uid,
+    sender_name: staff.full_name,
+    sender_role: staff.role,
+    content: str(asBody(req.body).content) ?? '',
+    created_at: nowIso(),
+  })
+  return json({ message: { ...message, attachments: [] } }, 201)
+}
+
+/** PATCH /api/support/tickets/:id: the creator may close or reopen a resolved ticket. */
+function updateTicket(req: DemoRequest, id: string) {
+  const staff = currentStaff()
+  if (!staff) return null
+  const found = findStaffTicket(req, id)
+  if (!found) return json({ error: 'Ticket not found' }, 404)
+  if (found.created_by !== staff.uid) return json({ error: 'Unauthorized' }, 403)
+  const ticket = withTicketChanges(found)
+  const next = asBody(req.body).status
+  if (ticket.status !== 'resolved' || (next !== 'closed' && next !== 'in_progress')) {
+    return json({ error: 'Only admins can change ticket status' }, 403)
+  }
+  const updated_at = nowIso()
+  patchDemoRow('tickets', id, { status: next, updated_at })
+  return { ticket: { ...ticket, status: next, updated_at } }
+}
+
+/**
+ * Staff-only write handlers. While viewing as the admin they step aside: an admin
+ * fixture for the same write answers if there is one, otherwise the write is
+ * accepted the way lib/demo/answer.ts accepts writes without a handler.
+ */
+function staffOnly(handler: (req: DemoRequest) => unknown) {
+  return (req: DemoRequest) => {
+    const answer = handler(req)
+    if (answer != null) return answer
+    const admin = ADMINISTRATION_DEMO_ROUTES.some((r) => (r.method ?? 'GET') === req.method && r.path.test(req.url.pathname))
+    if (admin) return delegate(ADMINISTRATION_DEMO_ROUTES, req)
+    const fields = asBody(req.body)
+    const data = { ...fields, id: fields.id ?? nextDemoId() }
+    return { success: true, data, ...data }
+  }
 }
 
 // ── Support (staff see only their own tickets) ──────────────────────────────
@@ -487,16 +908,28 @@ function staffTickets(req: DemoRequest) {
   const result = delegate(ADMINISTRATION_DEMO_ROUTES, req)
   const staff = currentStaff()
   if (!staff || result instanceof Response) return result
-  const { tickets } = result as { tickets: Array<{ created_by: string | null }> }
-  return { tickets: tickets.filter((t) => t.created_by === staff.uid) }
+  const { tickets } = result as { tickets: SupportTicket[] }
+  const status = req.url.searchParams.get('status')
+  const mine = [
+    ...tickets.filter((t) => t.created_by === staff.uid),
+    ...added<SupportTicket>('tickets').filter((t) => t.created_by === staff.uid && !tickets.some((x) => x.id === t.id)),
+  ]
+    .map(withTicketChanges)
+    .filter((t) => !status || status === 'all' || t.status === status)
+    .sort((a, b) => b.last_message_at.localeCompare(a.last_message_at))
+  return { tickets: mine }
 }
 
 function staffTicket(req: DemoRequest) {
-  const result = delegate(ADMINISTRATION_DEMO_ROUTES, req)
   const staff = currentStaff()
+  const own = added<SupportTicket>('tickets').find((t) => t.id === req.params[0])
+  if (staff && own) {
+    return own.created_by === staff.uid ? { ticket: withTicketChanges({ ...own, messages: [] }) } : json({ error: 'Ticket not found' }, 404)
+  }
+  const result = delegate(ADMINISTRATION_DEMO_ROUTES, req)
   if (!staff || result instanceof Response) return result
-  const { ticket } = result as { ticket: { created_by: string | null } }
-  return ticket.created_by === staff.uid ? result : json({ error: 'Ticket not found' }, 404)
+  const { ticket } = result as { ticket: SupportTicket }
+  return ticket.created_by === staff.uid ? { ticket: withTicketChanges(ticket) } : json({ error: 'Ticket not found' }, 404)
 }
 
 // ── Routes ──────────────────────────────────────────────────────────────────
@@ -518,4 +951,16 @@ export const DASHBOARD_DEMO_ROUTES: DemoRoute[] = [
   { path: /^\/api\/prescriptions$/, respond: () => doctorPrescriptions() },
   { path: /^\/api\/support\/tickets$/, respond: (req) => staffTickets(req) },
   { path: /^\/api\/support\/tickets\/([^/]+)$/, respond: (req) => staffTicket(req) },
+
+  // Writes: applied to the demo store so the lists above show them.
+  { method: 'POST', path: /^\/api\/nurse\/walk-in$/, respond: ({ body }) => nurseWalkIn(body) },
+  { method: 'POST', path: /^\/api\/nurse\/patients$/, respond: ({ body }) => nurseRegisterPatient(body) },
+  { method: 'POST', path: /^\/api\/nurse\/batch-assign-provider$/, respond: ({ body }) => batchAssignProvider(body) },
+  { method: 'POST', path: /^\/api\/appointments\/(\d+)\/move-to-flowboard$/, respond: ({ params }) => moveToFlowboard(Number(params[0])) },
+  { method: 'PATCH', path: /^\/api\/encounters\/(\d+)\/status$/, respond: ({ params, body }) => setEncounterStatus(Number(params[0]), body) },
+  { method: 'POST', path: /^\/api\/encounters\/batch-complete$/, respond: ({ body }) => batchComplete(body) },
+  { method: 'POST', path: /^\/api\/prescriptions$/, respond: ({ body }) => recordPrescription(body) },
+  { method: 'POST', path: /^\/api\/support\/tickets$/, respond: staffOnly(({ body }) => createTicket(body)) },
+  { method: 'POST', path: /^\/api\/support\/tickets\/([^/]+)\/messages$/, respond: staffOnly((req) => replyToTicket(req, req.params[0]!)) },
+  { method: 'PATCH', path: /^\/api\/support\/tickets\/([^/]+)$/, respond: staffOnly((req) => updateTicket(req, req.params[0]!)) },
 ]

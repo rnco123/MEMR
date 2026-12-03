@@ -129,9 +129,9 @@ describe('dashboard demo fixtures', () => {
     await get('/api/doctors/availability', 'POST', { is_available: true })
   })
 
-  it('still blocks writes from the dashboard', async () => {
+  it('rejects dashboard writes the real routes would reject (details in demo-writes-dashboard.test.ts)', async () => {
     asRole('nurse')
-    expect((await get('/api/nurse/walk-in', 'POST', {})).status).toBe(403)
-    expect((await get('/api/nurse/patients', 'POST', {})).status).toBe(403)
+    expect((await get('/api/nurse/walk-in', 'POST', {})).status).toBe(404)
+    expect((await get('/api/nurse/patients', 'POST', {})).status).toBe(400)
   })
 })

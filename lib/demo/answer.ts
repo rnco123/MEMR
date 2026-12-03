@@ -1,6 +1,7 @@
 import { DEMO_ROUTES } from '@/lib/demo/fixtures'
 import { DEMO_ROLE_STAFF_UID, DEMO_STAFF } from '@/lib/demo/fixtures/base'
 import { DEMO_NOT_AVAILABLE, DEMO_WRITE_BLOCKED, getDemoRole } from '@/lib/demo/demo-mode'
+import { nextDemoId } from '@/lib/demo/store'
 
 /**
  * Requests that keep going to the server in demo mode: sign-in, staff chat,
@@ -52,5 +53,19 @@ export function answerDemoRequest(method: string, url: URL, body: unknown): Resp
     return result instanceof Response ? result : json(result)
   }
 
-  return json({ error: method === 'GET' ? DEMO_NOT_AVAILABLE : DEMO_WRITE_BLOCKED, code: 'DEMO_MODE' }, 403)
+  if (method === 'GET') return json({ error: DEMO_NOT_AVAILABLE, code: 'DEMO_MODE' }, 403)
+  return acceptWrite(method, body)
+}
+
+/**
+ * A save with no demo handler of its own still succeeds, so the page carries on
+ * as it would with a real server; it echoes what was sent plus a new id. Handlers
+ * in the fixtures (lib/demo/store.ts) make the change show up on later reads.
+ */
+function acceptWrite(method: string, body: unknown): Response {
+  if (method === 'DELETE') return json({ success: true })
+  const fields = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {}
+  const id = typeof fields.id === 'number' || typeof fields.id === 'string' ? fields.id : nextDemoId()
+  const data = { ...fields, id }
+  return json({ success: true, data, ...data })
 }
