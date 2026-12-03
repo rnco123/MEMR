@@ -21,6 +21,7 @@ import { resolveDisplayName } from '@/lib/display-name'
 import { AuditTracker } from '@/components/AuditTracker'
 import { LoadingSpinner } from '@/components/LoadingSpinner'
 import { maintenanceTickerShellClassName } from '@/lib/maintenance-ticker'
+import { isDemoModeOn, setDemoMode } from '@/lib/demo/demo-mode'
 
 const adminNavItems = [
   {
@@ -201,6 +202,12 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [hasPendingPrescriptions, setHasPendingPrescriptions] = useState(false)
   const [hasNewReleaseLogs, setHasNewReleaseLogs] = useState(false)
+  // Read after mount: the switch lives in this browser's storage.
+  const [demoOn, setDemoOn] = useState(false)
+
+  useEffect(() => {
+    setDemoOn(isDemoModeOn())
+  }, [])
 
   const displayName =
     profile?.display_name ??
@@ -375,6 +382,28 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               </Link>
             </div>
             <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={demoOn}
+                onClick={() => setDemoMode(!demoOn)}
+                title={t('admin.demo.toggle_title')}
+                className={`inline-flex items-center gap-2 px-2 sm:px-3 py-1.5 rounded-lg border text-sm font-medium transition-colors ${
+                  demoOn
+                    ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                    : 'border-purple-200 bg-white text-purple-700 hover:bg-purple-50'
+                }`}
+              >
+                <span
+                  aria-hidden
+                  className={`relative inline-flex h-4 w-7 shrink-0 rounded-full transition-colors ${demoOn ? 'bg-amber-500' : 'bg-slate-300'}`}
+                >
+                  <span
+                    className={`absolute top-0.5 h-3 w-3 rounded-full bg-white shadow transition-all ${demoOn ? 'left-3.5' : 'left-0.5'}`}
+                  />
+                </span>
+                {t('admin.demo.toggle')}
+              </button>
               <LanguageToggle />
               <button
                 type="button"
@@ -414,6 +443,22 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           </div>
         </div>
       </header>
+
+      {demoOn && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-amber-200 bg-amber-50 px-4 py-2 text-center text-sm text-amber-900"
+        >
+          <span className="font-medium">{t('admin.demo.banner')}</span>
+          <button
+            type="button"
+            onClick={() => setDemoMode(false)}
+            className="rounded-md border border-amber-300 bg-white px-2.5 py-0.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+          >
+            {t('admin.demo.exit')}
+          </button>
+        </div>
+      )}
 
       {/* MobileTabBar is a sticky flow sibling below, so it already reserves its own
           height (and safe-area inset). Padding here only adds the page gutter. */}
