@@ -12,6 +12,8 @@ export async function register() {
     await import('./sentry.server.config')
     const { startBetterStackHeartbeat } = await import('./lib/monitoring/betterstack-heartbeat')
     startBetterStackHeartbeat()
+    const { startGoogleHoursDailySync } = await import('./lib/locations/google-hours-schedule')
+    startGoogleHoursDailySync()
   }
 
   if (process.env.NEXT_RUNTIME === 'edge') {

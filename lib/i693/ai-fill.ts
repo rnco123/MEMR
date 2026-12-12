@@ -51,13 +51,38 @@ Rules:
 Schema (all string fields unless noted):
 ${FORM_SCHEMA}`
 
+/**
+ * An AI fill failure staff can act on (missing key, OpenAI refused or unreachable).
+ * Kept free of server imports because client components import this module; the
+ * API route turns it into an HTTP error with this message.
+ */
+export class I693AiFillError extends Error {
+  constructor(
+    message: string,
+    public statusCode: number,
+    public code: 'AI_NOT_CONFIGURED' | 'AI_UPSTREAM_ERROR'
+  ) {
+    super(message)
+    this.name = 'I693AiFillError'
+  }
+}
+
+/** What staff see when OpenAI refuses the request; the full reply goes to the server log. */
+function openAiFailureMessage(status: number): string {
+  if (status === 401 || status === 403) return 'AI fill failed: the OpenAI API key on this server is invalid or revoked.'
+  if (status === 429) return 'AI fill failed: OpenAI rate limit or quota reached. Try again shortly or check the OpenAI billing.'
+  if (status === 404) return 'AI fill failed: the OpenAI model set in OPENAI_I693_MODEL is not available to this key.'
+  if (status >= 500) return 'AI fill failed: OpenAI is having problems. Try again in a minute.'
+  return `AI fill failed: OpenAI rejected the request (${status}).`
+}
+
 export async function fillI693WithOpenAI(
   clinicalText: string,
   existingForm: I693FormData
 ): Promise<{ form: I693FormData; model: string }> {
   const apiKey = process.env.OPENAI_API_KEY
   if (!apiKey?.trim()) {
-    throw new Error('OPENAI_API_KEY is not configured')
+    throw new I693AiFillError('AI fill is not set up on this server: OPENAI_API_KEY is missing.', 503, 'AI_NOT_CONFIGURED')
   }
 
   const model = process.env.OPENAI_I693_MODEL?.trim() || 'gpt-4o-mini'
@@ -73,26 +98,33 @@ export async function fillI693WithOpenAI(
     clinicalText.slice(0, 120000),
   ].join('\n')
 
-  const res = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      temperature: 0.15,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: userContent },
-      ],
-    }),
-  })
+  let res: Response
+  try {
+    res = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.15,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'user', content: userContent },
+        ],
+      }),
+    })
+  } catch (err) {
+    console.error('[i693 ai-fill] OpenAI unreachable:', err)
+    throw new I693AiFillError('AI fill failed: could not reach OpenAI from this server. Try again in a minute.', 502, 'AI_UPSTREAM_ERROR')
+  }
 
   if (!res.ok) {
     const errText = await res.text()
-    throw new Error(`OpenAI request failed: ${res.status} ${errText.slice(0, 500)}`)
+    console.error(`[i693 ai-fill] OpenAI ${res.status}: ${errText.slice(0, 1000)}`)
+    throw new I693AiFillError(openAiFailureMessage(res.status), 502, 'AI_UPSTREAM_ERROR')
   }
 
   const data = await res.json()
@@ -101,7 +133,7 @@ export async function fillI693WithOpenAI(
   try {
     parsed = JSON.parse(raw) as Partial<I693FormData>
   } catch {
-    throw new Error('OpenAI returned invalid JSON for I-693')
+    throw new I693AiFillError('The AI returned an unreadable answer. Try AI chart again.', 502, 'AI_UPSTREAM_ERROR')
   }
 
   return { form: applyPassportToPart5Identification(mergeAcceptedI693AiDraft(existingForm, mergeI693Form(parsed))), model }

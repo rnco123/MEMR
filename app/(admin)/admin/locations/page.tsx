@@ -6,6 +6,9 @@ import { withRoleProtection } from '@/lib/hoc/withRoleProtection'
 import { LocationHoursEditor } from '@/components/LocationHoursEditor'
 import { AddressLookupInput } from '@/components/AddressLookupInput'
 import { LocationQrDialog } from '@/components/LocationQrDialog'
+import { GoogleHoursDialog } from '@/components/GoogleHoursDialog'
+import { isDemoModeOn } from '@/lib/demo/demo-mode'
+import { isGoogleHoursTenant } from '@/lib/locations/google-hours-scope'
 import { resolveGoogleMapUrl } from '@/lib/locations/format'
 import {
   DEFAULT_WEEKLY_HOURS,
@@ -130,6 +133,9 @@ function AdminLocationsPage() {
   })
   const [editSaving, setEditSaving] = useState(false)
   const [qrFor, setQrFor] = useState<{ id: number; title: string } | null>(null)
+  const [googleHoursFor, setGoogleHoursFor] = useState<{ id: number; title: string } | null>(null)
+  const [syncingAll, setSyncingAll] = useState(false)
+  const [demoOn, setDemoOn] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all')
@@ -194,6 +200,42 @@ function AdminLocationsPage() {
   useEffect(() => {
     setPage(1)
   }, [debouncedSearch, statusFilter, tenantFilter, sortBy])
+
+  useEffect(() => setDemoOn(isDemoModeOn()), [])
+
+  // Demo mode answers for its own sample tenants, so every location is in scope there.
+  const usesGoogleHours = (tenantId: number | null) => demoOn || isGoogleHoursTenant(tenantId)
+  const googleHoursTenantNames = tenants
+    .filter((tenant) => usesGoogleHours(tenant.id))
+    .map((tenant) => tenant.name)
+    .join(', ')
+
+  const syncAllFromGoogle = async () => {
+    if (!window.confirm(t('locations.google_hours.sync_all_confirm', { tenants: googleHoursTenantNames || '—' }))) return
+    setSyncingAll(true)
+    try {
+      const res = await fetch('/api/admin/locations/google-hours', { method: 'POST', credentials: 'include' })
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string
+        summary?: { total: number; updated: number; unchanged: number; skipped: number; failed: number }
+        results?: Array<{ title: string; status: string; reason?: string }>
+      }
+      if (!res.ok || !json.summary) throw new Error(json.error || t('locations.google_hours.error'))
+      const problems = (json.results ?? []).filter((r) => r.status === 'failed' || r.status === 'skipped')
+      const text = t('locations.google_hours.sync_all_done', { ...json.summary })
+      const description = problems
+        .slice(0, 5)
+        .map((r) => `${r.title}: ${r.reason ?? r.status}`)
+        .join('\n')
+      if (json.summary.failed > 0) toast.warning(text, { description, duration: 15000 })
+      else toast.success(text, description ? { description, duration: 10000 } : undefined)
+      if (json.summary.updated > 0) await loadLocations()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t('locations.google_hours.error'))
+    } finally {
+      setSyncingAll(false)
+    }
+  }
 
   const openTenantForm = () => {
     setShowTenantForm((current) => {
@@ -518,6 +560,15 @@ function AdminLocationsPage() {
             >
               {showTenantForm ? t('common.cancel') : t('locations.add_tenant')}
             </button>
+            <button
+              type="button"
+              onClick={() => void syncAllFromGoogle()}
+              disabled={syncingAll}
+              title={t('locations.google_hours.sync_all_hint', { tenants: googleHoursTenantNames || '—' })}
+              className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-sm font-medium hover:bg-slate-50 transition-colors disabled:opacity-60"
+            >
+              {syncingAll ? t('locations.google_hours.syncing_all') : t('locations.google_hours.sync_all')}
+            </button>
           </div>
         </div>
         <p className="text-slate-600 text-sm max-w-3xl">{t('locations.subtitle')}</p>
@@ -779,6 +830,16 @@ function AdminLocationsPage() {
                           >
                             {t('locations.qr.button')}
                           </button>
+                          {usesGoogleHours(row.tenant_id) ? (
+                            <button
+                              type="button"
+                              onClick={() => setGoogleHoursFor({ id: row.id, title: row.title })}
+                              title={t('locations.google_hours.button_hint')}
+                              className="px-3 py-2 bg-slate-100 text-slate-700 rounded-lg text-sm hover:bg-slate-200"
+                            >
+                              {t('locations.google_hours.button')}
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             onClick={() => void toggleActive(row)}
@@ -832,6 +893,14 @@ function AdminLocationsPage() {
             </button>
           </div>
         </div>
+      )}
+      {googleHoursFor && (
+        <GoogleHoursDialog
+          locationId={googleHoursFor.id}
+          locationTitle={googleHoursFor.title}
+          onClose={() => setGoogleHoursFor(null)}
+          onApplied={() => void loadLocations()}
+        />
       )}
       {qrFor && (
         <LocationQrDialog

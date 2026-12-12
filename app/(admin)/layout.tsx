@@ -21,6 +21,7 @@ import { resolveDisplayName } from '@/lib/display-name'
 import { AuditTracker } from '@/components/AuditTracker'
 import { LoadingSpinner } from '@/components/LoadingSpinner'
 import { maintenanceTickerShellClassName } from '@/lib/maintenance-ticker'
+import { isDemoModeOn, setDemoMode } from '@/lib/demo/demo-mode'
 
 const adminNavItems = [
   {
@@ -201,6 +202,12 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [hasPendingPrescriptions, setHasPendingPrescriptions] = useState(false)
   const [hasNewReleaseLogs, setHasNewReleaseLogs] = useState(false)
+  // Read after mount: the switch lives in this browser's storage.
+  const [demoOn, setDemoOn] = useState(false)
+
+  useEffect(() => {
+    setDemoOn(isDemoModeOn())
+  }, [])
 
   const displayName =
     profile?.display_name ??
@@ -246,8 +253,21 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   const sidebarBottomItems: SidebarNavItem[] = useMemo(() => {
     const releaseLogs = adminNav.find((item) => item.href === '/admin/release-logs')
-    return releaseLogs ? [releaseLogs] : []
-  }, [adminNav])
+    // Demo tab: switches this browser between real data and the sample clinic.
+    const demo: SidebarNavItem = {
+      name: demoOn ? t('admin.demo.exit') : t('admin.demo.toggle'),
+      href: '#demo',
+      onClick: () => setDemoMode(!demoOn),
+      isActive: () => demoOn,
+      icon: (
+        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+        </svg>
+      ),
+    }
+    return releaseLogs ? [demo, releaseLogs] : [demo]
+  }, [adminNav, demoOn, t])
 
   useEffect(() => {
     if (loading) return
@@ -414,6 +434,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           </div>
         </div>
       </header>
+
 
       {/* MobileTabBar is a sticky flow sibling below, so it already reserves its own
           height (and safe-area inset). Padding here only adds the page gutter. */}

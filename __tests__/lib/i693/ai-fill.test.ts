@@ -19,8 +19,14 @@ describe('prefillFromPatient', () => {
     expect(form.applicant.family_name).toBe('Ramirez')
     expect(form.applicant.date_of_birth).toBe('1990-05-15')
     expect(form.applicant.sex).toBe('male')
-    expect(form.applicant_contact.day_phone).toBe('+15551234567')
+    // US numbers go on the form without the +1 country code.
+    expect(form.applicant_contact.day_phone).toBe('5551234567')
     expect(form.applicant_contact.email).toBe('carlos@example.com')
+  })
+
+  it('keeps a non-US phone number with its country code', () => {
+    const form = prefillFromPatient({ first_name: 'Ana', last_name: 'Silva', phone: '+447911123456' }, null)
+    expect(form.applicant_contact.day_phone).toBe('+447911123456')
   })
 
   it('defaults country to USA for US state and zip', () => {

@@ -2,12 +2,12 @@ import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { fetchUserRole } from '@/lib/fetch-user-role'
-import { handleApiError, AuthenticationError, AuthorizationError, ValidationError } from '@/lib/api-error-handler'
+import { handleApiError, AppError, AuthenticationError, AuthorizationError, ValidationError } from '@/lib/api-error-handler'
 import { mergeI693Form } from '@/lib/i693/types'
 import { prefillFromPatient } from '@/lib/i693/ai-fill'
 import type { I693FormData } from '@/lib/i693/types'
 import { buildI693ClinicalContext } from '@/lib/i693/build-context'
-import { fillI693WithOpenAI } from '@/lib/i693/ai-fill'
+import { fillI693WithOpenAI, I693AiFillError } from '@/lib/i693/ai-fill'
 import { syncImmigrationCase } from '@/lib/immigration/case-sync'
 import { isImmigrationEncounter } from '@/lib/i693/types'
 import { isI693ApiRole } from '@/lib/immigration/api-auth'
@@ -132,6 +132,8 @@ export async function POST(_request: Request, { params }: { params: { id: string
       model,
     })
   } catch (e) {
+    // Show staff why AI fill failed (missing key, OpenAI refusal) instead of a generic 500.
+    if (e instanceof I693AiFillError) return handleApiError(new AppError(e.message, e.statusCode, e.code))
     return handleApiError(e)
   }
 }
