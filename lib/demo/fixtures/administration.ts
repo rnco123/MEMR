@@ -12,7 +12,9 @@ import {
   demoTenant,
   demoTimestamp,
 } from '@/lib/demo/fixtures/base'
-import { DEFAULT_WEEKLY_HOURS, serializeOpeningHours } from '@/lib/locations/hours'
+import { DEFAULT_WEEKLY_HOURS, isStructuredOpeningHours, parseOpeningHours, serializeOpeningHours, type WeeklyHours } from '@/lib/locations/hours'
+import { sameWeeklyHours } from '@/lib/locations/google-hours'
+import type { GoogleHoursSyncResult } from '@/lib/locations/google-hours-sync'
 import type { AdminLocationRow } from '@/lib/locations/admin-row'
 import type { AdminService } from '@/lib/services/admin-service'
 import type { ReleaseLogRow } from '@/lib/release-logs/types'
@@ -246,6 +248,52 @@ function updateLocation(id: number, body: unknown) {
   if ('tenant_id' in changes) Object.assign(changes, tenantColumns(changes.tenant_id))
   patchDemoRow('locations', id, changes)
   return { success: true, data: { ...row, ...changes }, portal_synced: true }
+}
+
+// Google hours: demo mode never calls Google. Each location gets made-up
+// "Google" hours, so the preview, apply and sync-all flows can be shown.
+function demoGoogleHours(id: number): WeeklyHours {
+  const open = { closed: false, start: '08:00', end: id % 2 ? '18:00' : '17:30' }
+  return {
+    mon: open,
+    tue: open,
+    wed: open,
+    thu: open,
+    fri: { ...open, end: '17:00' },
+    sat: id % 3 ? { closed: false, start: '09:00', end: '13:00' } : { ...DEFAULT_WEEKLY_HOURS.sat, closed: true },
+    sun: { ...DEFAULT_WEEKLY_HOURS.sun, closed: true },
+  }
+}
+
+function demoGoogleHoursSync(row: AdminLocationRow, apply: boolean): GoogleHoursSyncResult {
+  const google = demoGoogleHours(row.id)
+  const current = isStructuredOpeningHours(row.opening_hours) ? parseOpeningHours(row.opening_hours) : null
+  const result = {
+    location_id: row.id,
+    title: row.title,
+    place: { id: `demo-place-${row.id}`, name: row.title, address: row.address, status: 'OPERATIONAL' },
+    google_hours: google,
+    current_hours: current,
+  }
+  if (current && sameWeeklyHours(current, google)) return { ...result, status: 'unchanged' }
+  if (!apply) return { ...result, status: 'preview' }
+  patchDemoRow('locations', row.id, { opening_hours: serializeOpeningHours(google), updated_at: nowIso() })
+  return { ...result, status: 'updated' }
+}
+
+function syncLocationGoogleHoursDemo(id: number, body: unknown) {
+  const row = allLocations().find((l) => l.id === id)
+  if (!row) return notFound('Location not found')
+  return { success: true, data: demoGoogleHoursSync(row, fieldsOf(body).apply === true) }
+}
+
+function syncAllGoogleHoursDemo() {
+  const results = allLocations()
+    .filter((l) => l.is_active)
+    .map((l) => demoGoogleHoursSync(l, true))
+  const count = (s: GoogleHoursSyncResult['status']) => results.filter((r) => r.status === s).length
+  const summary = { total: results.length, updated: count('updated'), unchanged: count('unchanged'), skipped: 0, failed: 0 }
+  return { success: true, summary, results }
 }
 
 function createTenant(body: unknown) {
@@ -1217,6 +1265,12 @@ export const ADMINISTRATION_DEMO_ROUTES: DemoRoute[] = [
   { method: 'POST', path: /^\/api\/admin\/locations$/, respond: ({ body }) => createLocation(body) },
   { method: 'PATCH', path: /^\/api\/admin\/locations\/(\d+)$/, respond: ({ params, body }) => updateLocation(Number(params[0]), body) },
   { method: 'POST', path: /^\/api\/admin\/locations\/(\d+)\/qr$/, respond: ({ params }) => generateQr(Number(params[0])) },
+  {
+    method: 'POST',
+    path: /^\/api\/admin\/locations\/(\d+)\/google-hours$/,
+    respond: ({ params, body }) => syncLocationGoogleHoursDemo(Number(params[0]), body),
+  },
+  { method: 'POST', path: /^\/api\/admin\/locations\/google-hours$/, respond: () => syncAllGoogleHoursDemo() },
   { method: 'PUT', path: /^\/api\/admin\/configurations\/(\d+)$/, respond: ({ params, body }) => saveConfiguration(Number(params[0]), body) },
   { method: 'POST', path: /^\/api\/admin\/services$/, respond: ({ body }) => createService(body) },
   { method: 'PATCH', path: /^\/api\/admin\/services\/(\d+)$/, respond: ({ params, body }) => updateService(Number(params[0]), body) },

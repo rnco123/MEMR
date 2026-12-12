@@ -162,4 +162,27 @@ describe('admin writes in demo mode', () => {
     expect(ticket.messages.at(-1).content).toBe('Looking into it now.')
     expect((await call('POST', '/api/support/ai/improve', { text: 'we fixed  it' })).body).toEqual({ improved: 'We fixed it.' })
   })
+
+  it('Google hours: preview leaves the location alone, apply saves the hours, sync all reports them', async () => {
+    const before = (await call('GET', '/api/admin/locations/9101')).body.data.opening_hours
+
+    const preview = await call('POST', '/api/admin/locations/9101/google-hours', { apply: false })
+    expect(preview.status).toBe(200)
+    expect(preview.body.data.status).toBe('preview')
+    expect(preview.body.data.google_hours.mon.closed).toBe(false)
+    expect((await call('GET', '/api/admin/locations/9101')).body.data.opening_hours).toBe(before)
+
+    const applied = await call('POST', '/api/admin/locations/9101/google-hours', { apply: true })
+    expect(applied.body.data.status).toBe('updated')
+    const after = (await call('GET', '/api/admin/locations/9101')).body.data.opening_hours
+    expect(after).not.toBe(before)
+
+    const again = await call('POST', '/api/admin/locations/9101/google-hours', { apply: false })
+    expect(again.body.data.status).toBe('unchanged')
+
+    const all = await call('POST', '/api/admin/locations/google-hours')
+    expect(all.body.summary.failed).toBe(0)
+    expect(all.body.results.find((r: { location_id: number }) => r.location_id === 9101).status).toBe('unchanged')
+    expect(all.body.summary.updated).toBeGreaterThan(0)
+  })
 })

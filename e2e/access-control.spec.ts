@@ -141,6 +141,8 @@ test.describe('Access control — signed out', () => {
       ['/api/admin/users', 'patch'],
       ['/api/admin/users', 'delete'],
       ['/api/admin/locations', 'post'],
+      ['/api/admin/locations/google-hours', 'post'],
+      ['/api/admin/locations/1/google-hours', 'post'],
       ['/api/admin/services', 'post'],
       ['/api/manage/staff', 'post'],
       ['/api/prescriptions', 'post'],
@@ -153,6 +155,12 @@ test.describe('Access control — signed out', () => {
       const res = await request[method](path, { data: {} })
       expect(DENIED, `${method.toUpperCase()} ${path} returned ${res.status()}`).toContain(res.status())
     }
+  })
+
+  test('the daily Google hours job refuses callers without the cron secret', async ({ request }) => {
+    expect((await request.get('/api/cron/google-hours')).status()).toBe(401)
+    const wrong = await request.get('/api/cron/google-hours', { headers: { Authorization: 'Bearer not-the-secret' } })
+    expect(wrong.status()).toBe(401)
   })
 
   test('health endpoint reports status', async ({ request }) => {
