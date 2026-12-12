@@ -43,9 +43,16 @@ export async function PATCH(request: Request, { params }: { params: { id: string
     const parsed = locationUpdateSchema.safeParse(body)
     if (!parsed.success) throw parsed.error
 
+    // The schema turns every absent optional field into null. Forwarding those would
+    // make a partial update (the enable/disable toggle sends only is_active) erase the
+    // location's hours, address and phone in both databases, so send only what the
+    // caller actually included.
+    const sent = new Set(Object.keys(body as Record<string, unknown>))
+    const patch = Object.fromEntries(Object.entries(parsed.data).filter(([key]) => sent.has(key)))
+
     const result = await bridgePatch<{ data: AdminLocationRow; portal_synced: boolean }>(
       `/locations/${locationId}`,
-      parsed.data
+      patch
     )
 
     await revalidateCache('locations')

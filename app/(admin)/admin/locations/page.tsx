@@ -135,6 +135,8 @@ function AdminLocationsPage() {
   const [qrFor, setQrFor] = useState<{ id: number; title: string } | null>(null)
   const [googleHoursFor, setGoogleHoursFor] = useState<{ id: number; title: string } | null>(null)
   const [syncingAll, setSyncingAll] = useState(false)
+  const [syncingPortal, setSyncingPortal] = useState(false)
+  const [portalSyncingId, setPortalSyncingId] = useState<number | null>(null)
   const [demoOn, setDemoOn] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -234,6 +236,52 @@ function AdminLocationsPage() {
       toast.error(e instanceof Error ? e.message : t('locations.google_hours.error'))
     } finally {
       setSyncingAll(false)
+    }
+  }
+
+  type PortalSyncResponse = {
+    error?: string
+    summary?: { total: number; synced: number; failed: number }
+    results?: Array<{ title: string; status: string; reason?: string }>
+  }
+
+  // Re-pushes every location to the patient portal through the bridge. The EMR is the
+  // master, so this is how portal copies catch up after a bridge change or drift.
+  const syncAllToPortal = async () => {
+    if (!window.confirm(t('locations.portal_sync.sync_all_confirm'))) return
+    setSyncingPortal(true)
+    try {
+      const res = await fetch('/api/admin/locations/sync', { method: 'POST', credentials: 'include' })
+      const json = (await res.json().catch(() => ({}))) as PortalSyncResponse
+      if (!res.ok || !json.summary) throw new Error(json.error || t('locations.portal_sync.error'))
+      const text = t('locations.portal_sync.sync_all_done', { ...json.summary })
+      const description = (json.results ?? [])
+        .filter((r) => r.status === 'failed')
+        .slice(0, 5)
+        .map((r) => `${r.title}: ${r.reason ?? r.status}`)
+        .join('\n')
+      if (json.summary.failed > 0) toast.warning(text, { description, duration: 15000 })
+      else toast.success(text)
+      await loadLocations()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t('locations.portal_sync.error'))
+    } finally {
+      setSyncingPortal(false)
+    }
+  }
+
+  const syncRowToPortal = async (row: LocationRow) => {
+    setPortalSyncingId(row.id)
+    try {
+      const res = await fetch(`/api/admin/locations/${row.id}/sync`, { method: 'POST', credentials: 'include' })
+      const json = (await res.json().catch(() => ({}))) as { error?: string; data?: { status: string } }
+      if (!res.ok || json.data?.status !== 'synced') throw new Error(json.error || t('locations.portal_sync.error'))
+      toast.success(t('locations.portal_sync.done', { title: row.title }))
+      await loadLocations()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t('locations.portal_sync.error'))
+    } finally {
+      setPortalSyncingId(null)
     }
   }
 
@@ -569,6 +617,15 @@ function AdminLocationsPage() {
             >
               {syncingAll ? t('locations.google_hours.syncing_all') : t('locations.google_hours.sync_all')}
             </button>
+            <button
+              type="button"
+              onClick={() => void syncAllToPortal()}
+              disabled={syncingPortal}
+              title={t('locations.portal_sync.sync_all_hint')}
+              className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-sm font-medium hover:bg-slate-50 transition-colors disabled:opacity-60"
+            >
+              {syncingPortal ? t('locations.portal_sync.syncing_all') : t('locations.portal_sync.sync_all')}
+            </button>
           </div>
         </div>
         <p className="text-slate-600 text-sm max-w-3xl">{t('locations.subtitle')}</p>
@@ -840,6 +897,15 @@ function AdminLocationsPage() {
                               {t('locations.google_hours.button')}
                             </button>
                           ) : null}
+                          <button
+                            type="button"
+                            onClick={() => void syncRowToPortal(row)}
+                            disabled={portalSyncingId === row.id}
+                            title={t('locations.portal_sync.button_hint')}
+                            className="px-3 py-2 bg-slate-100 text-slate-700 rounded-lg text-sm hover:bg-slate-200 disabled:opacity-60"
+                          >
+                            {portalSyncingId === row.id ? t('locations.portal_sync.syncing') : t('locations.portal_sync.button')}
+                          </button>
                           <button
                             type="button"
                             onClick={() => void toggleActive(row)}

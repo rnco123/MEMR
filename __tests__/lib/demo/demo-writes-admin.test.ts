@@ -185,4 +185,19 @@ describe('admin writes in demo mode', () => {
     expect(all.body.results.find((r: { location_id: number }) => r.location_id === 9101).status).toBe('unchanged')
     expect(all.body.summary.updated).toBeGreaterThan(0)
   })
+
+  it('Portal sync: one location reports synced, sync all covers every location without failures', async () => {
+    const one = await call('POST', '/api/admin/locations/9101/sync')
+    expect(one.status).toBe(200)
+    expect(one.body.data).toMatchObject({ location_id: 9101, status: 'synced' })
+    expect(one.body.data.portal_location_id).toEqual(expect.any(Number))
+
+    const missing = await call('POST', '/api/admin/locations/424242/sync')
+    expect(missing.status).toBe(404)
+
+    const total = (await call('GET', '/api/admin/locations?pageSize=100')).body.total
+    const all = await call('POST', '/api/admin/locations/sync')
+    expect(all.body.summary).toEqual({ total, synced: total, failed: 0 })
+    expect(all.body.results.find((r: { location_id: number }) => r.location_id === 9101).status).toBe('synced')
+  })
 })

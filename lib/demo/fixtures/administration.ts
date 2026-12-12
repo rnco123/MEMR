@@ -296,6 +296,31 @@ function syncAllGoogleHoursDemo() {
   return { success: true, summary, results }
 }
 
+// Portal sync: demo mode has no bridge, so every location "reaches" the portal.
+// A location that was never linked is reported as created, like the real bridge does.
+function demoPortalSync(row: AdminLocationRow) {
+  const linked = row.external_location_id != null
+  if (!linked) patchDemoRow('locations', row.id, { external_location_id: 7000 + row.id })
+  return {
+    location_id: row.id,
+    title: row.title,
+    status: 'synced' as const,
+    action: linked ? ('updated' as const) : ('created' as const),
+    portal_location_id: row.external_location_id ?? 7000 + row.id,
+  }
+}
+
+function syncLocationToPortalDemo(id: number) {
+  const row = allLocations().find((l) => l.id === id)
+  if (!row) return notFound('Location not found')
+  return { success: true, data: demoPortalSync(row) }
+}
+
+function syncAllLocationsToPortalDemo() {
+  const results = allLocations().map((l) => demoPortalSync(l))
+  return { success: true, summary: { total: results.length, synced: results.length, failed: 0 }, results }
+}
+
 function createTenant(body: unknown) {
   const b = fieldsOf(body)
   const name = text(b.name)
@@ -1271,6 +1296,8 @@ export const ADMINISTRATION_DEMO_ROUTES: DemoRoute[] = [
     respond: ({ params, body }) => syncLocationGoogleHoursDemo(Number(params[0]), body),
   },
   { method: 'POST', path: /^\/api\/admin\/locations\/google-hours$/, respond: () => syncAllGoogleHoursDemo() },
+  { method: 'POST', path: /^\/api\/admin\/locations\/(\d+)\/sync$/, respond: ({ params }) => syncLocationToPortalDemo(Number(params[0])) },
+  { method: 'POST', path: /^\/api\/admin\/locations\/sync$/, respond: () => syncAllLocationsToPortalDemo() },
   { method: 'PUT', path: /^\/api\/admin\/configurations\/(\d+)$/, respond: ({ params, body }) => saveConfiguration(Number(params[0]), body) },
   { method: 'POST', path: /^\/api\/admin\/services$/, respond: ({ body }) => createService(body) },
   { method: 'PATCH', path: /^\/api\/admin\/services\/(\d+)$/, respond: ({ params, body }) => updateService(Number(params[0]), body) },
