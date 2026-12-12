@@ -3,12 +3,11 @@ import { handleApiError } from '@/lib/api-error-handler'
 import { googleErrorToAppError, summarizeGoogleHoursSync, syncAllGoogleHours } from '@/lib/locations/google-hours-sync'
 
 export const dynamic = 'force-dynamic'
-export const maxDuration = 300
 
 /**
- * Daily job (vercel.json crons): updates every active, mapped location's hours
- * from Google through the bridge. Vercel calls it with "Authorization: Bearer
- * $CRON_SECRET"; any other caller is refused.
+ * Daily Google hours job. The server starts it itself once a day (see
+ * lib/locations/google-hours-schedule.ts); anything else that calls it must
+ * send "Authorization: Bearer $CRON_SECRET". Other callers are refused.
  */
 export async function GET(request: Request) {
   try {
@@ -18,7 +17,7 @@ export async function GET(request: Request) {
     }
     const results = await syncAllGoogleHours()
     const summary = summarizeGoogleHoursSync(results)
-    // eslint-disable-next-line no-console -- one line per daily run, read in Vercel logs
+    // eslint-disable-next-line no-console -- one line per daily run, read in the Railway logs
     console.log('[cron google-hours]', JSON.stringify(summary))
     return NextResponse.json({ success: true, summary, results })
   } catch (e) {

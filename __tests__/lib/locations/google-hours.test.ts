@@ -8,6 +8,7 @@ import {
   sameWeeklyHours,
   weeklyHoursFromGooglePeriods,
 } from '@/lib/locations/google-hours'
+import { msUntilNextRun } from '@/lib/locations/google-hours-schedule'
 import { DEFAULT_WEEKLY_HOURS, parseOpeningHours, serializeOpeningHours } from '@/lib/locations/hours'
 
 jest.mock('@/lib/bridge/sync', () => ({ bridgeGet: jest.fn(), bridgePatch: jest.fn() }))
@@ -258,5 +259,18 @@ describe('syncAllGoogleHours', () => {
     delete process.env.GOOGLE_MAPS_API_KEY
     jest.mocked(bridgeGet).mockResolvedValueOnce({ data: [row(1), row(2)], total: 2, page: 1, pageSize: 100 })
     await expect(syncAllGoogleHours()).rejects.toMatchObject({ code: 'GOOGLE_NOT_CONFIGURED' })
+  })
+})
+
+describe('daily sync timing', () => {
+  const hours = (ms: number) => ms / 3_600_000
+
+  it('runs later today when the hour is still ahead', () => {
+    expect(hours(msUntilNextRun(new Date('2026-12-12T08:30:00Z'), 11))).toBe(2.5)
+  })
+
+  it('runs tomorrow when the hour has passed or is now', () => {
+    expect(hours(msUntilNextRun(new Date('2026-12-12T11:00:00Z'), 11))).toBe(24)
+    expect(hours(msUntilNextRun(new Date('2026-12-31T23:00:00Z'), 11))).toBe(12)
   })
 })

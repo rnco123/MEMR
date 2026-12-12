@@ -5,7 +5,6 @@ import { logAuditEvent } from '@/lib/audit-server'
 import { googleErrorToAppError, summarizeGoogleHoursSync, syncAllGoogleHours } from '@/lib/locations/google-hours-sync'
 
 export const dynamic = 'force-dynamic'
-export const maxDuration = 300
 
 /** POST — updates every active, mapped location's hours from Google through the bridge. */
 export async function POST() {
