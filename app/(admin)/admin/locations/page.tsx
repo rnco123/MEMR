@@ -7,6 +7,8 @@ import { LocationHoursEditor } from '@/components/LocationHoursEditor'
 import { AddressLookupInput } from '@/components/AddressLookupInput'
 import { LocationQrDialog } from '@/components/LocationQrDialog'
 import { GoogleHoursDialog } from '@/components/GoogleHoursDialog'
+import { isDemoModeOn } from '@/lib/demo/demo-mode'
+import { isGoogleHoursTenant } from '@/lib/locations/google-hours-scope'
 import { resolveGoogleMapUrl } from '@/lib/locations/format'
 import {
   DEFAULT_WEEKLY_HOURS,
@@ -133,6 +135,7 @@ function AdminLocationsPage() {
   const [qrFor, setQrFor] = useState<{ id: number; title: string } | null>(null)
   const [googleHoursFor, setGoogleHoursFor] = useState<{ id: number; title: string } | null>(null)
   const [syncingAll, setSyncingAll] = useState(false)
+  const [demoOn, setDemoOn] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all')
@@ -198,8 +201,17 @@ function AdminLocationsPage() {
     setPage(1)
   }, [debouncedSearch, statusFilter, tenantFilter, sortBy])
 
+  useEffect(() => setDemoOn(isDemoModeOn()), [])
+
+  // Demo mode answers for its own sample tenants, so every location is in scope there.
+  const usesGoogleHours = (tenantId: number | null) => demoOn || isGoogleHoursTenant(tenantId)
+  const googleHoursTenantNames = tenants
+    .filter((tenant) => usesGoogleHours(tenant.id))
+    .map((tenant) => tenant.name)
+    .join(', ')
+
   const syncAllFromGoogle = async () => {
-    if (!window.confirm(t('locations.google_hours.sync_all_confirm'))) return
+    if (!window.confirm(t('locations.google_hours.sync_all_confirm', { tenants: googleHoursTenantNames || '—' }))) return
     setSyncingAll(true)
     try {
       const res = await fetch('/api/admin/locations/google-hours', { method: 'POST', credentials: 'include' })
@@ -552,7 +564,7 @@ function AdminLocationsPage() {
               type="button"
               onClick={() => void syncAllFromGoogle()}
               disabled={syncingAll}
-              title={t('locations.google_hours.sync_all_hint')}
+              title={t('locations.google_hours.sync_all_hint', { tenants: googleHoursTenantNames || '—' })}
               className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-sm font-medium hover:bg-slate-50 transition-colors disabled:opacity-60"
             >
               {syncingAll ? t('locations.google_hours.syncing_all') : t('locations.google_hours.sync_all')}
@@ -818,14 +830,16 @@ function AdminLocationsPage() {
                           >
                             {t('locations.qr.button')}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setGoogleHoursFor({ id: row.id, title: row.title })}
-                            title={t('locations.google_hours.button_hint')}
-                            className="px-3 py-2 bg-slate-100 text-slate-700 rounded-lg text-sm hover:bg-slate-200"
-                          >
-                            {t('locations.google_hours.button')}
-                          </button>
+                          {usesGoogleHours(row.tenant_id) ? (
+                            <button
+                              type="button"
+                              onClick={() => setGoogleHoursFor({ id: row.id, title: row.title })}
+                              title={t('locations.google_hours.button_hint')}
+                              className="px-3 py-2 bg-slate-100 text-slate-700 rounded-lg text-sm hover:bg-slate-200"
+                            >
+                              {t('locations.google_hours.button')}
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             onClick={() => void toggleActive(row)}

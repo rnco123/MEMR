@@ -163,9 +163,42 @@ async function expandShortLink(url: string): Promise<string> {
 
 type PlacesSearchResponse = { places?: Array<{ id: string }> }
 
-async function findPlaceId(location: { title: string; address: string | null; google_map_url: string | null }): Promise<string> {
+const NAME_STOPWORDS = new Set(['the', 'and', 'llc', 'inc', 'pllc', 'suite', 'ste', 'office', 'location'])
+
+/** Lower-case words of 3+ letters, accents removed, for loose name matching. */
+function nameWords(text: string | null | undefined): Set<string> {
+  const plain = (text ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  return new Set((plain.match(/[a-z]{3,}/g) ?? []).filter((w) => !NAME_STOPWORDS.has(w)))
+}
+
+/** The street number at the start of an address ("787 E Park Row Dr, …" → "787"). */
+function streetNumber(address: string | null | undefined): string | null {
+  return (address ?? '').trim().match(/^#?\s*(\d+)\b/)?.[1] ?? null
+}
+
+/**
+ * A place found by search must look like the location: same street number, and
+ * a name word in common with the location's title (or the name in its map
+ * link). This stops a neighbour in the same plaza, or the bare building, being
+ * taken for the clinic. Exported for tests.
+ */
+export function looksLikeSameLocation(
+  location: { title: string; address: string | null },
+  place: { name: string; address: string | null },
+  linkName?: string
+): boolean {
+  const ours = streetNumber(location.address)
+  if (!ours || ours !== streetNumber(place.address)) return false
+  const theirs = nameWords(place.name)
+  const mine = new Set([...nameWords(location.title), ...nameWords(linkName)])
+  return [...mine].some((w) => theirs.has(w))
+}
+
+type PlaceLookup = { placeId: string; searched: boolean; linkName?: string }
+
+async function findPlaceId(location: { title: string; address: string | null; google_map_url: string | null }): Promise<PlaceLookup> {
   const hint = readMapLink(location.google_map_url ? await expandShortLink(location.google_map_url) : null)
-  if (hint.placeId) return hint.placeId
+  if (hint.placeId) return { placeId: hint.placeId, searched: false }
 
   const textQuery = [hint.name ?? location.title, location.address].filter(Boolean).join(', ')
   const body: Record<string, unknown> = { textQuery, maxResultCount: 1 }
@@ -181,7 +214,7 @@ async function findPlaceId(location: { title: string; address: string | null; go
       'GOOGLE_PLACE_NOT_FOUND'
     )
   }
-  return id
+  return { placeId: id, searched: true, linkName: hint.name }
 }
 
 type PlaceDetails = {
@@ -199,20 +232,29 @@ export async function fetchGoogleHours(location: {
   google_map_url: string | null
 }): Promise<GoogleHoursResult> {
   apiKey()
-  const placeId = await findPlaceId(location)
+  const { placeId, searched, linkName } = await findPlaceId(location)
   const details = (await googleFetch(
     `/places/${encodeURIComponent(placeId)}`,
     { method: 'GET' },
     'id,displayName,formattedAddress,businessStatus,regularOpeningHours'
   )) as PlaceDetails
   const periods = details.regularOpeningHours?.periods ?? []
+  const place = {
+    id: details.id,
+    name: details.displayName?.text ?? '',
+    address: details.formattedAddress ?? null,
+    status: details.businessStatus ?? null,
+  }
+  if (searched && !looksLikeSameLocation(location, place, linkName)) {
+    throw new GoogleHoursError(
+      `Google's closest match is "${place.name}" (${place.address ?? 'no address'}), which does not look like this location. ` +
+        "Add the location's Google Maps share link so it can be matched.",
+      404,
+      'GOOGLE_PLACE_NOT_FOUND'
+    )
+  }
   return {
-    place: {
-      id: details.id,
-      name: details.displayName?.text ?? location.title,
-      address: details.formattedAddress ?? null,
-      status: details.businessStatus ?? null,
-    },
+    place: { ...place, name: place.name || location.title },
     hours: periods.length ? weeklyHoursFromGooglePeriods(periods) : null,
   }
 }

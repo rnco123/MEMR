@@ -3,6 +3,7 @@ import { bridgeGet, bridgePatch } from '@/lib/bridge/sync'
 import { revalidateCache } from '@/lib/cache'
 import type { AdminLocationRow } from '@/lib/locations/admin-row'
 import { fetchGoogleHours, GoogleHoursError, sameWeeklyHours, type GooglePlaceSummary } from '@/lib/locations/google-hours'
+import { googleHoursTenantIds, isGoogleHoursTenant } from '@/lib/locations/google-hours-scope'
 import { isStructuredOpeningHours, parseOpeningHours, serializeOpeningHours, type WeeklyHours } from '@/lib/locations/hours'
 
 /**
@@ -25,10 +26,11 @@ export type GoogleHoursSyncResult = {
   reason?: string
 }
 
-type LocationForSync = Pick<AdminLocationRow, 'id' | 'title' | 'address' | 'google_map_url' | 'opening_hours'>
+type LocationForSync = Pick<AdminLocationRow, 'id' | 'title' | 'address' | 'google_map_url' | 'opening_hours' | 'tenant_id'>
 
-/** A location is "mapped" once it has a Google Maps link. */
-export const isMappedLocation = (l: Pick<AdminLocationRow, 'google_map_url'>) => Boolean(l.google_map_url?.trim())
+/** In scope: an active location of a Google-hours tenant with an address or a Maps link to find it by. */
+const isSyncable = (l: AdminLocationRow) =>
+  l.is_active && isGoogleHoursTenant(l.tenant_id) && Boolean(l.address?.trim() || l.google_map_url?.trim())
 
 /**
  * Reads the location's hours from Google; with `apply`, saves them when they
@@ -36,6 +38,9 @@ export const isMappedLocation = (l: Pick<AdminLocationRow, 'google_map_url'>) =>
  */
 export async function syncLocationGoogleHours(location: LocationForSync, apply: boolean): Promise<GoogleHoursSyncResult> {
   const base = { location_id: location.id, title: location.title }
+  if (!isGoogleHoursTenant(location.tenant_id)) {
+    return { ...base, status: 'skipped', reason: "Hours from Google are not turned on for this location's tenant." }
+  }
   const current = isStructuredOpeningHours(location.opening_hours) ? parseOpeningHours(location.opening_hours) : null
 
   let found
@@ -62,22 +67,28 @@ export async function syncLocationGoogleHours(location: LocationForSync, apply: 
 
 type LocationListResponse = { data: AdminLocationRow[]; total: number; page: number; pageSize: number }
 
-/** Every active location with a Google Maps link, read page by page from the bridge. */
-async function mappedLocations(): Promise<AdminLocationRow[]> {
+/** Every location in scope, read tenant by tenant and page by page from the bridge. */
+async function syncableLocations(): Promise<AdminLocationRow[]> {
   const pageSize = 100
   const all: AdminLocationRow[] = []
-  for (let page = 1; page <= 50; page++) {
-    const res = await bridgeGet<LocationListResponse>(`/locations?status=active&page=${page}&pageSize=${pageSize}`)
-    all.push(...res.data)
-    if (res.data.length < pageSize || all.length >= res.total) break
+  for (const tenantId of googleHoursTenantIds()) {
+    const ofTenant: AdminLocationRow[] = []
+    for (let page = 1; page <= 50; page++) {
+      const res = await bridgeGet<LocationListResponse>(
+        `/locations?status=active&tenantId=${tenantId}&page=${page}&pageSize=${pageSize}`
+      )
+      ofTenant.push(...res.data)
+      if (res.data.length < pageSize || ofTenant.length >= res.total) break
+    }
+    all.push(...ofTenant)
   }
-  return all.filter((l) => l.is_active && isMappedLocation(l))
+  return all.filter(isSyncable)
 }
 
-/** Updates the hours of every mapped location from Google, one at a time. */
+/** Updates the hours of every location in scope from Google, one at a time. */
 export async function syncAllGoogleHours(): Promise<GoogleHoursSyncResult[]> {
   const results: GoogleHoursSyncResult[] = []
-  for (const location of await mappedLocations()) {
+  for (const location of await syncableLocations()) {
     try {
       results.push(await syncLocationGoogleHours(location, true))
     } catch (err) {

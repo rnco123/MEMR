@@ -4,6 +4,7 @@
 import {
   fetchGoogleHours,
   GoogleHoursError,
+  looksLikeSameLocation,
   readMapLink,
   sameWeeklyHours,
   weeklyHoursFromGooglePeriods,
@@ -146,7 +147,40 @@ const LOCATION = {
   address: '1 Main St, Houston, TX',
   google_map_url: 'https://www.google.com/maps/place/My+Clinic+MD/@29.76,-95.36,17z',
   opening_hours: serializeOpeningHours(DEFAULT_WEEKLY_HOURS),
+  tenant_id: 1,
 }
+
+describe('looksLikeSameLocation', () => {
+  it('accepts the clinic at the same street number with a shared name word', () => {
+    expect(
+      looksLikeSameLocation(
+        { title: 'Clínica San Miguel Blanco', address: '5525 Blanco Rd, San Antonio, Tx 78216' },
+        { name: 'Clinica San Miguel', address: '5525 Blanco Rd #102, San Antonio, TX 78216, USA' }
+      )
+    ).toBe(true)
+  })
+
+  it('rejects another business at the same address', () => {
+    expect(
+      looksLikeSameLocation(
+        { title: '12000 E.Loop N Suite 104', address: '12000 E Loop 1604 N #104 Universal City Tx' },
+        { name: 'LZ SPA', address: '12000 TX-1604 Loop, Universal City, TX 78148, USA' }
+      )
+    ).toBe(false)
+  })
+
+  it('rejects the bare building and places with no street address', () => {
+    expect(
+      looksLikeSameLocation({ title: 'HQ', address: '5900 Balcones Drive, Austin, Texas 78731' }, { name: '5900 Balcones Dr', address: '5900 Balcones Dr, Austin, TX 78731, USA' })
+    ).toBe(false)
+    expect(
+      looksLikeSameLocation(
+        { title: 'SaludLink Telehealth', address: 'Telehealth (remote) - MCM-Go app signups' },
+        { name: 'SaludLink • Tampa Ultrasound', address: '8557 W Linebaugh Ave Ste 1, Tampa, FL 33625, USA' }
+      )
+    ).toBe(false)
+  })
+})
 
 describe('fetchGoogleHours', () => {
   it('searches by the name in the map link near its coordinates, then reads the hours', async () => {
@@ -182,6 +216,14 @@ describe('fetchGoogleHours', () => {
   it('says the key is rejected when Google answers 403', async () => {
     fakeGoogle({ status: 403, body: { error: { message: 'Places API (New) has not been used' } } })
     await expect(fetchGoogleHours(LOCATION)).rejects.toMatchObject({ code: 'GOOGLE_NOT_CONFIGURED' })
+  })
+
+  it('refuses a searched place that does not look like the location', async () => {
+    fakeGoogle({ body: { places: [{ id: 'ChIJspa' }] } }, { body: { id: 'ChIJspa', displayName: { text: 'LZ SPA' }, formattedAddress: '1 Main St, Houston, TX' } })
+    await expect(fetchGoogleHours({ ...LOCATION, title: 'Suite 104', google_map_url: null })).rejects.toMatchObject({
+      code: 'GOOGLE_PLACE_NOT_FOUND',
+      message: expect.stringContaining('LZ SPA'),
+    })
   })
 
   it('reports a place Google cannot find', async () => {
@@ -228,30 +270,57 @@ describe('syncLocationGoogleHours', () => {
     delete process.env.GOOGLE_MAPS_API_KEY
     await expect(syncLocationGoogleHours(LOCATION, true)).rejects.toBeInstanceOf(GoogleHoursError)
   })
+
+  it('skips locations of tenants that do not use Google hours, without calling Google', async () => {
+    const fetchMock = fakeGoogle()
+    const r = await syncLocationGoogleHours({ ...LOCATION, tenant_id: 2 }, true)
+    expect(r.status).toBe('skipped')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(bridgePatch).not.toHaveBeenCalled()
+  })
+
+  it('follows NEXT_PUBLIC_GOOGLE_HOURS_TENANT_IDS', async () => {
+    process.env.NEXT_PUBLIC_GOOGLE_HOURS_TENANT_IDS = '2, 5'
+    try {
+      expect((await syncLocationGoogleHours(LOCATION, true)).status).toBe('skipped')
+    } finally {
+      delete process.env.NEXT_PUBLIC_GOOGLE_HOURS_TENANT_IDS
+    }
+  })
 })
 
 describe('syncAllGoogleHours', () => {
   const row = (id: number, extra: Record<string, unknown> = {}) => ({ ...LOCATION, id, title: `Clinic ${id}`, is_active: true, ...extra })
 
-  it('updates only active locations with a map link, and keeps going after a failure', async () => {
+  it("updates the active Clinica San Miguel (tenant 1) locations, with or without a map link, and keeps going after a failure", async () => {
     jest.mocked(bridgeGet).mockResolvedValueOnce({
-      data: [row(1), row(2, { google_map_url: null }), row(3, { is_active: false }), row(4)],
-      total: 4,
+      data: [
+        row(1),
+        row(2, { google_map_url: null }),
+        row(3, { is_active: false }),
+        row(4),
+        row(5, { tenant_id: 2 }), // another tenant: never synced
+      ],
+      total: 5,
       page: 1,
       pageSize: 100,
     })
     fakeGoogle(
       { body: { places: [{ id: 'A' }] } },
       details(),
+      { body: { places: [{ id: 'B' }] } }, // location 2: found by its address
+      details(),
       { status: 500, body: { error: 'boom' } } // location 4: Google fails
     )
     const results = await syncAllGoogleHours()
     expect(results.map((r) => [r.location_id, r.status])).toEqual([
       [1, 'updated'],
+      [2, 'updated'],
       [4, 'failed'],
     ])
-    expect(summarizeGoogleHoursSync(results)).toEqual({ total: 2, updated: 1, unchanged: 0, skipped: 0, failed: 1 })
-    expect(bridgeGet).toHaveBeenCalledWith('/locations?status=active&page=1&pageSize=100')
+    expect(summarizeGoogleHoursSync(results)).toEqual({ total: 3, updated: 2, unchanged: 0, skipped: 0, failed: 1 })
+    expect(bridgeGet).toHaveBeenCalledTimes(1)
+    expect(bridgeGet).toHaveBeenCalledWith('/locations?status=active&tenantId=1&page=1&pageSize=100')
     expect(revalidateCache).toHaveBeenCalledWith('locations')
   })
 
