@@ -7,6 +7,7 @@ import {
   DEMO_SERVICES,
   DEMO_STAFF,
   DEMO_TENANTS,
+  demoDate,
   demoLocation,
   demoPage,
   demoTenant,
@@ -14,6 +15,15 @@ import {
 } from '@/lib/demo/fixtures/base'
 import { DEFAULT_WEEKLY_HOURS, isStructuredOpeningHours, parseOpeningHours, serializeOpeningHours, type WeeklyHours } from '@/lib/locations/hours'
 import { sameWeeklyHours } from '@/lib/locations/google-hours'
+import {
+  canonicalSpecialHours,
+  mergeGoogleSpecialDays,
+  parseSpecialHours,
+  sameSpecialHours,
+  serializeSpecialHours,
+  upcomingSpecialDays,
+  type SpecialDay,
+} from '@/lib/locations/special-hours'
 import type { GoogleHoursSyncResult } from '@/lib/locations/google-hours-sync'
 import type { AdminLocationRow } from '@/lib/locations/admin-row'
 import type { AdminService } from '@/lib/services/admin-service'
@@ -37,6 +47,18 @@ const DEMO_MANAGER = {
 const PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
 
 const OPENING_HOURS = serializeOpeningHours(DEFAULT_WEEKLY_HOURS)
+
+/** Holiday exceptions for the i-th demo location: a closed day and a short day, always ahead of today. */
+function demoSpecialHours(i: number): string | null {
+  if (i === 0) {
+    return serializeSpecialHours([
+      { date: demoDate(12), closed: true, label: 'Staff training day', source: 'manual' },
+      { date: demoDate(19), closed: false, start: '10:00', end: '14:00', source: 'manual' },
+    ])
+  }
+  if (i === 2) return serializeSpecialHours([{ date: demoDate(25), closed: true, label: 'Holiday', source: 'manual' }])
+  return null
+}
 
 const contains = (value: string | null | undefined, term: string) =>
   (value ?? '').toLowerCase().includes(term.toLowerCase())
@@ -100,6 +122,7 @@ const locationRows = (): AdminLocationRow[] =>
       phone: l.phone,
       email: l.email,
       opening_hours: OPENING_HOURS,
+      special_hours: demoSpecialHours(i),
       google_map_url: null,
       is_active: l.is_active,
       tenant_id: l.tenant_id,
@@ -209,7 +232,7 @@ function generateQr(locationId: number) {
   return locationQr({ ...row, ...fields })
 }
 
-const LOCATION_FIELDS = ['title', 'tenant_id', 'location_code', 'location_group', 'address', 'phone', 'email', 'opening_hours', 'google_map_url', 'is_active'] as const
+const LOCATION_FIELDS = ['title', 'tenant_id', 'location_code', 'location_group', 'address', 'phone', 'email', 'opening_hours', 'special_hours', 'google_map_url', 'is_active'] as const
 
 function tenantColumns(tenantId: unknown) {
   const tenant = typeof tenantId === 'number' ? allTenants().find((t) => t.id === tenantId) : undefined
@@ -230,6 +253,7 @@ function createLocation(body: unknown) {
     phone: text(b.phone),
     email: text(b.email),
     opening_hours: text(b.opening_hours) ?? OPENING_HOURS,
+    special_hours: canonicalSpecialHours(text(b.special_hours)),
     google_map_url: text(b.google_map_url),
     is_active: b.is_active !== false,
     ...tenantColumns(b.tenant_id),
@@ -246,12 +270,14 @@ function updateLocation(id: number, body: unknown) {
   if (!row) return notFound('Location not found')
   const changes: Fields = { ...sent(fieldsOf(body), LOCATION_FIELDS), updated_at: nowIso() }
   if ('tenant_id' in changes) Object.assign(changes, tenantColumns(changes.tenant_id))
+  // As the real route does: special hours are stored in canonical form.
+  if ('special_hours' in changes) changes.special_hours = canonicalSpecialHours(changes.special_hours as string | null)
   patchDemoRow('locations', id, changes)
   return { success: true, data: { ...row, ...changes }, portal_synced: true }
 }
 
 // Google hours: demo mode never calls Google. Each location gets made-up
-// "Google" hours, so the preview, apply and sync-all flows can be shown.
+// "Google" hours and special days, so the preview, apply and sync-all flows can be shown.
 function demoGoogleHours(id: number): WeeklyHours {
   const open = { closed: false, start: '08:00', end: id % 2 ? '18:00' : '17:30' }
   return {
@@ -265,19 +291,36 @@ function demoGoogleHours(id: number): WeeklyHours {
   }
 }
 
+/** A closed day in three days for every location; odd ids also open late on day five. */
+function demoGoogleSpecialDays(id: number): SpecialDay[] {
+  const days: SpecialDay[] = [{ date: demoDate(3), closed: true, source: 'google' }]
+  if (id % 2) days.push({ date: demoDate(5), closed: false, start: '09:00', end: '13:00', source: 'google' })
+  return days
+}
+
 function demoGoogleHoursSync(row: AdminLocationRow, apply: boolean): GoogleHoursSyncResult {
   const google = demoGoogleHours(row.id)
+  const googleSpecial = demoGoogleSpecialDays(row.id)
   const current = isStructuredOpeningHours(row.opening_hours) ? parseOpeningHours(row.opening_hours) : null
+  const currentSpecial = parseSpecialHours(row.special_hours)
+  const mergedSpecial = mergeGoogleSpecialDays(currentSpecial, googleSpecial)
   const result = {
     location_id: row.id,
     title: row.title,
     place: { id: `demo-place-${row.id}`, name: row.title, address: row.address, status: 'OPERATIONAL' },
     google_hours: google,
     current_hours: current,
+    google_special_days: googleSpecial,
+    current_special_days: upcomingSpecialDays(currentSpecial),
   }
-  if (current && sameWeeklyHours(current, google)) return { ...result, status: 'unchanged' }
+  const weeklyChanged = !(current && sameWeeklyHours(current, google))
+  const specialChanged = !sameSpecialHours(currentSpecial, mergedSpecial)
+  if (!weeklyChanged && !specialChanged) return { ...result, status: 'unchanged' }
   if (!apply) return { ...result, status: 'preview' }
-  patchDemoRow('locations', row.id, { opening_hours: serializeOpeningHours(google), updated_at: nowIso() })
+  const changes: Fields = { updated_at: nowIso() }
+  if (weeklyChanged) changes.opening_hours = serializeOpeningHours(google)
+  if (specialChanged) changes.special_hours = serializeSpecialHours(mergedSpecial)
+  patchDemoRow('locations', row.id, changes)
   return { ...result, status: 'updated' }
 }
 
@@ -652,6 +695,7 @@ function approveSignup(id: string) {
     phone: row.location_phone,
     email: row.location_email,
     opening_hours: OPENING_HOURS,
+    special_hours: null,
     google_map_url: null,
     is_active: true,
     tenant_id: tenant.id,

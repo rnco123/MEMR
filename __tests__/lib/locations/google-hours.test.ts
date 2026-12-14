@@ -7,10 +7,13 @@ import {
   looksLikeSameLocation,
   readMapLink,
   sameWeeklyHours,
+  specialDaysFromGoogle,
   weeklyHoursFromGooglePeriods,
+  type GoogleCurrentHours,
 } from '@/lib/locations/google-hours'
 import { msUntilNextRun } from '@/lib/locations/google-hours-schedule'
 import { DEFAULT_WEEKLY_HOURS, parseOpeningHours, serializeOpeningHours } from '@/lib/locations/hours'
+import { serializeSpecialHours, type SpecialDay } from '@/lib/locations/special-hours'
 
 jest.mock('@/lib/bridge/sync', () => ({ bridgeGet: jest.fn(), bridgePatch: jest.fn() }))
 jest.mock('@/lib/cache', () => ({ revalidateCache: jest.fn() }))
@@ -131,13 +134,14 @@ function fakeGoogle(...replies: FakeReply[]) {
   return fetchMock
 }
 
-const details = (periods = WEEKDAY_PERIODS, status = 'OPERATIONAL') => ({
+const details = (periods = WEEKDAY_PERIODS, status = 'OPERATIONAL', current?: GoogleCurrentHours) => ({
   body: {
     id: 'ChIJplace',
     displayName: { text: 'My Clinic MD' },
     formattedAddress: '1 Main St, Houston, TX',
     businessStatus: status,
     regularOpeningHours: { periods },
+    ...(current ? { currentOpeningHours: current } : {}),
   },
 })
 
@@ -147,8 +151,68 @@ const LOCATION = {
   address: '1 Main St, Houston, TX',
   google_map_url: 'https://www.google.com/maps/place/My+Clinic+MD/@29.76,-95.36,17z',
   opening_hours: serializeOpeningHours(DEFAULT_WEEKLY_HOURS),
+  special_hours: null,
   tenant_id: 1,
 }
+
+/** Google's date object for an ISO date. */
+const gdate = (iso: string) => {
+  const [year, month, day] = iso.split('-').map(Number) as [number, number, number]
+  return { year, month, day }
+}
+/** An ISO date `n` days ahead (n >= 2 keeps it ahead of today in every timezone). */
+const inDays = (n: number) => {
+  const d = new Date()
+  d.setUTCDate(d.getUTCDate() + n)
+  return d.toISOString().slice(0, 10)
+}
+const point = (iso: string, hour: number, minute = 0, day = 1) => ({ day, hour, minute, date: gdate(iso) })
+
+describe('specialDaysFromGoogle', () => {
+  it('maps each special day to its hours that day, joined into one span, or to closed', () => {
+    const current: GoogleCurrentHours = {
+      periods: [
+        // A regular day in the window: not special, so not an entry.
+        { open: point('2026-12-23', 9, 0, 3), close: point('2026-12-23', 17, 0, 3) },
+        // Christmas Eve: a short day with a lunch break.
+        { open: point('2026-12-24', 8, 30, 4), close: point('2026-12-24', 12, 0, 4) },
+        { open: point('2026-12-24', 13, 0, 4), close: point('2026-12-24', 14, 0, 4) },
+        // Dec 26: closes after midnight.
+        { open: point('2026-12-26', 20, 0, 6), close: point('2026-12-27', 2, 0, 0) },
+      ],
+      specialDays: [{ date: gdate('2026-12-24') }, { date: gdate('2026-12-25') }, { date: gdate('2026-12-26') }],
+    }
+    expect(specialDaysFromGoogle(current)).toEqual([
+      { date: '2026-12-24', closed: false, start: '08:30', end: '14:00', source: 'google' },
+      { date: '2026-12-25', closed: true, source: 'google' },
+      { date: '2026-12-26', closed: false, start: '20:00', end: '23:59', source: 'google' },
+    ])
+  })
+
+  it('falls back to day numbers when a closing point has no date, and ends at 23:59 when it never closes', () => {
+    const current: GoogleCurrentHours = {
+      periods: [
+        { open: point('2026-12-28', 9, 0, 1), close: { day: 1, hour: 17, minute: 0 } },
+        { open: point('2026-12-29', 9, 0, 2), close: { day: 3, hour: 1, minute: 0 } },
+        { open: point('2026-12-30', 0, 0, 3) },
+      ],
+      specialDays: [{ date: gdate('2026-12-28') }, { date: gdate('2026-12-29') }, { date: gdate('2026-12-30') }],
+    }
+    expect(specialDaysFromGoogle(current).map((d) => [d.start, d.end])).toEqual([
+      ['09:00', '17:00'],
+      ['09:00', '23:59'],
+      ['00:00', '23:59'],
+    ])
+  })
+
+  it('skips special days without a usable date and gives nothing when Google lists none', () => {
+    expect(specialDaysFromGoogle(undefined)).toEqual([])
+    expect(specialDaysFromGoogle({ periods: WEEKDAY_PERIODS })).toEqual([])
+    expect(specialDaysFromGoogle({ specialDays: [{}, { date: { year: 0, month: 0, day: 0 } }, { date: gdate('2026-12-25') }] })).toEqual([
+      { date: '2026-12-25', closed: true, source: 'google' },
+    ])
+  })
+})
 
 describe('looksLikeSameLocation', () => {
   it('accepts the clinic at the same street number with a shared name word', () => {
@@ -198,6 +262,24 @@ describe('fetchGoogleHours', () => {
     expect(fetchMock.mock.calls[1]![0]).toBe('https://places.googleapis.com/v1/places/ChIJplace')
     expect(found.place).toEqual({ id: 'ChIJplace', name: 'My Clinic MD', address: '1 Main St, Houston, TX', status: 'OPERATIONAL' })
     expect(found.hours?.mon).toEqual({ closed: false, start: '09:00', end: '17:00' })
+    expect(found.special_days).toEqual([])
+  })
+
+  it("asks for the current hours too and returns Google's special days", async () => {
+    const current: GoogleCurrentHours = {
+      periods: [{ open: point('2026-12-31', 10, 0, 4), close: point('2026-12-31', 17, 0, 4) }],
+      specialDays: [{ date: gdate('2026-12-25') }, { date: gdate('2026-12-31') }],
+    }
+    const fetchMock = fakeGoogle(details(WEEKDAY_PERIODS, 'OPERATIONAL', current))
+    const found = await fetchGoogleHours({ ...LOCATION, google_map_url: 'https://maps.google.com/?q=place_id:ChIJplace' })
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect((init.headers as Record<string, string>)['X-Goog-FieldMask']).toBe(
+      'id,displayName,formattedAddress,businessStatus,regularOpeningHours,currentOpeningHours'
+    )
+    expect(found.special_days).toEqual([
+      { date: '2026-12-25', closed: true, source: 'google' },
+      { date: '2026-12-31', closed: false, start: '10:00', end: '17:00', source: 'google' },
+    ])
   })
 
   it('skips the search when the link names the place id', async () => {
@@ -286,6 +368,69 @@ describe('syncLocationGoogleHours', () => {
     } finally {
       delete process.env.NEXT_PUBLIC_GOOGLE_HOURS_TENANT_IDS
     }
+  })
+})
+
+describe('syncLocationGoogleHours with special days', () => {
+  const GOOGLE_WEEK = serializeOpeningHours(weeklyHoursFromGooglePeriods(WEEKDAY_PERIODS))
+  const search = { body: { places: [{ id: 'ChIJplace' }] } }
+  const d3 = inDays(3)
+  const d5 = inDays(5)
+  const d20 = inDays(20)
+  const current: GoogleCurrentHours = {
+    periods: [{ open: point(d5, 10, 0), close: point(d5, 14, 0) }],
+    specialDays: [{ date: gdate(d3) }, { date: gdate(d5) }],
+  }
+  const googleDays: SpecialDay[] = [
+    { date: d3, closed: true, source: 'google' },
+    { date: d5, closed: false, start: '10:00', end: '14:00', source: 'google' },
+  ]
+
+  it('saves the special days with the weekly hours when both change', async () => {
+    fakeGoogle(search, details(WEEKDAY_PERIODS, 'OPERATIONAL', current))
+    const r = await syncLocationGoogleHours(LOCATION, true)
+    expect(r.status).toBe('updated')
+    expect(r.google_special_days).toEqual(googleDays)
+    expect(r.current_special_days).toEqual([])
+    expect(bridgePatch).toHaveBeenCalledWith('/locations/7', {
+      opening_hours: GOOGLE_WEEK,
+      special_hours: serializeSpecialHours(googleDays),
+    })
+  })
+
+  it('sends only the special hours when the weekly hours already match, keeping typed holidays and dropping stale Google days', async () => {
+    const typed: SpecialDay = { date: d20, closed: true, label: 'Staff day', source: 'manual' }
+    const stale: SpecialDay = { date: inDays(2), closed: true, source: 'google' }
+    const location = { ...LOCATION, opening_hours: GOOGLE_WEEK, special_hours: serializeSpecialHours([typed, stale]) }
+
+    fakeGoogle(search, details(WEEKDAY_PERIODS, 'OPERATIONAL', current))
+    const preview = await syncLocationGoogleHours(location, false)
+    expect(preview.status).toBe('preview')
+    expect(preview.current_special_days).toEqual([stale, typed])
+    expect(bridgePatch).not.toHaveBeenCalled()
+
+    fakeGoogle(search, details(WEEKDAY_PERIODS, 'OPERATIONAL', current))
+    const r = await syncLocationGoogleHours(location, true)
+    expect(r.status).toBe('updated')
+    expect(bridgePatch).toHaveBeenCalledTimes(1)
+    expect(bridgePatch).toHaveBeenCalledWith('/locations/7', { special_hours: serializeSpecialHours([...googleDays, typed]) })
+  })
+
+  it('is unchanged when the saved special hours already hold what Google reports', async () => {
+    fakeGoogle(search, details(WEEKDAY_PERIODS, 'OPERATIONAL', current))
+    const r = await syncLocationGoogleHours({ ...LOCATION, opening_hours: GOOGLE_WEEK, special_hours: serializeSpecialHours(googleDays) }, true)
+    expect(r.status).toBe('unchanged')
+    expect(bridgePatch).not.toHaveBeenCalled()
+  })
+
+  it('keeps the typed holiday name when Google takes over that date', async () => {
+    const typed: SpecialDay = { date: d3, closed: true, label: 'Founders Day', source: 'manual' }
+    fakeGoogle(search, details(WEEKDAY_PERIODS, 'OPERATIONAL', current))
+    const r = await syncLocationGoogleHours({ ...LOCATION, opening_hours: GOOGLE_WEEK, special_hours: serializeSpecialHours([typed]) }, true)
+    expect(r.status).toBe('updated')
+    expect(bridgePatch).toHaveBeenCalledWith('/locations/7', {
+      special_hours: serializeSpecialHours([{ ...typed, source: 'google' }, googleDays[1]!]),
+    })
   })
 })
 

@@ -392,6 +392,7 @@ export const locationCreateSchema = z.object({
   phone: nullableOptionalString(50),
   email: nullableOptionalEmail,
   opening_hours: nullableOptionalString(2000),
+  special_hours: nullableOptionalString(8000),
   google_map_url: nullableOptionalString(2000),
   is_active: z.boolean().optional(),
 })
@@ -407,6 +408,7 @@ export const locationUpdateSchema = z.object({
   phone: nullableOptionalString(50),
   email: nullableOptionalEmail,
   opening_hours: nullableOptionalString(2000),
+  special_hours: nullableOptionalString(8000),
   google_map_url: nullableOptionalString(2000),
   is_active: z.boolean().optional(),
 })

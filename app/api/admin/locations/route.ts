@@ -4,6 +4,7 @@ import { requireAdminUser } from '@/lib/admin-auth'
 import { revalidateCache } from '@/lib/cache'
 import { logAuditEvent } from '@/lib/audit-server'
 import type { AdminLocationRow } from '@/lib/locations/admin-row'
+import { canonicalSpecialHours } from '@/lib/locations/special-hours'
 import { locationCreateSchema } from '@/lib/validation'
 import { bridgeGet, bridgePost } from '@/lib/bridge/sync'
 
@@ -56,9 +57,12 @@ export async function POST(request: Request) {
     const parsed = locationCreateSchema.safeParse(body)
     if (!parsed.success) throw parsed.error
 
+    // Special hours reach the bridge as canonical JSON (validated, sorted, past dates
+    // dropped), whatever shape the form sent.
+    const payload = { ...parsed.data, special_hours: canonicalSpecialHours(parsed.data.special_hours) }
     const result = await bridgePost<{ data: AdminLocationRow; portal_synced: boolean }>(
       '/locations',
-      parsed.data
+      payload
     )
 
     await revalidateCache('locations')

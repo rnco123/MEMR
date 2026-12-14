@@ -1,4 +1,5 @@
 import { DEFAULT_WEEKLY_HOURS, WEEKDAY_KEYS, type WeekdayKey, type WeeklyHours } from '@/lib/locations/hours'
+import { isIsoDate, type SpecialDay } from '@/lib/locations/special-hours'
 
 /**
  * Opening hours from Google (Places API, New) for a clinic location.
@@ -7,7 +8,9 @@ import { DEFAULT_WEEKLY_HOURS, WEEKDAY_KEYS, type WeekdayKey, type WeeklyHours }
  * (place id, or a place name with coordinates), otherwise by searching
  * "title, address". Its regular hours are converted to the EMR's weekly format:
  * one opening span per day, from the first opening to the last closing, so a
- * lunch break on Google becomes one continuous span here.
+ * lunch break on Google becomes one continuous span here. Google's special days
+ * (holidays in the coming week, from currentOpeningHours) become special-hours
+ * entries the same way.
  *
  * Needs GOOGLE_MAPS_API_KEY with the Places API (New) enabled. Server only.
  */
@@ -20,6 +23,8 @@ export type GoogleHoursResult = {
   place: GooglePlaceSummary
   /** null when Google lists no regular hours for the place. */
   hours: WeeklyHours | null
+  /** Days in the coming week whose hours differ from the regular ones (holidays); source 'google'. */
+  special_days: SpecialDay[]
 }
 
 export class GoogleHoursError extends Error {
@@ -36,10 +41,49 @@ export class GoogleHoursError extends Error {
 /** Google's day numbers: 0 = Sunday … 6 = Saturday. */
 const GOOGLE_DAY: Record<number, WeekdayKey> = { 0: 'sun', 1: 'mon', 2: 'tue', 3: 'wed', 4: 'thu', 5: 'fri', 6: 'sat' }
 
-type GooglePoint = { day?: number; hour?: number; minute?: number }
+/** A calendar date as Google writes it; currentOpeningHours points carry one, regularOpeningHours points do not. */
+export type GoogleDate = { year?: number; month?: number; day?: number }
+type GooglePoint = { day?: number; hour?: number; minute?: number; date?: GoogleDate; truncated?: boolean }
 export type GooglePeriod = { open?: GooglePoint; close?: GooglePoint }
+export type GoogleCurrentHours = { periods?: GooglePeriod[]; specialDays?: Array<{ date?: GoogleDate }> }
 
 const hhmm = (p: GooglePoint) => `${String(p.hour ?? 0).padStart(2, '0')}:${String(p.minute ?? 0).padStart(2, '0')}`
+
+const isoDate = (d: GoogleDate | undefined): string | null => {
+  if (!d?.year || !d.month || !d.day) return null
+  const iso = `${d.year}-${String(d.month).padStart(2, '0')}-${String(d.day).padStart(2, '0')}`
+  return isIsoDate(iso) ? iso : null
+}
+
+/**
+ * Google's currentOpeningHours → one special-hours entry per day Google marks
+ * as special: closed when no period opens that day, otherwise one span from the
+ * earliest opening to the latest closing (closing on another day, or never,
+ * ends it at 23:59), as for the regular hours.
+ */
+export function specialDaysFromGoogle(current: GoogleCurrentHours | undefined): SpecialDay[] {
+  const specialDays = current?.specialDays ?? []
+  if (specialDays.length === 0) return []
+  const periods = current?.periods ?? []
+  const byDate = new Map<string, SpecialDay>()
+  for (const special of specialDays) {
+    const date = isoDate(special.date)
+    if (!date) continue
+    const spans = periods.flatMap((period) => {
+      const open = period.open
+      if (!open || isoDate(open.date) !== date) return []
+      const close = period.close
+      const closesSameDay = close ? (close.date ? isoDate(close.date) === date : close.day === open.day) : false
+      return [{ start: hhmm(open), end: close && closesSameDay ? hhmm(close) : '23:59' }]
+    })
+    const span = spans.reduce<{ start: string; end: string } | null>(
+      (acc, s) => (acc ? { start: s.start < acc.start ? s.start : acc.start, end: s.end > acc.end ? s.end : acc.end } : s),
+      null
+    )
+    byDate.set(date, span ? { date, closed: false, ...span, source: 'google' } : { date, closed: true, source: 'google' })
+  }
+  return [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+}
 
 /** Google's regularOpeningHours.periods → the EMR's weekly hours. */
 export function weeklyHoursFromGooglePeriods(periods: GooglePeriod[]): WeeklyHours {
@@ -223,9 +267,14 @@ type PlaceDetails = {
   formattedAddress?: string
   businessStatus?: string
   regularOpeningHours?: { periods?: GooglePeriod[] }
+  currentOpeningHours?: GoogleCurrentHours
 }
 
-/** Finds the location on Google and reads its regular opening hours. */
+/**
+ * Finds the location on Google and reads its regular opening hours and the
+ * special days of the coming week. (currentOpeningHours is in the same Place
+ * Details SKU as regularOpeningHours, so asking for it costs nothing extra.)
+ */
 export async function fetchGoogleHours(location: {
   title: string
   address: string | null
@@ -236,7 +285,7 @@ export async function fetchGoogleHours(location: {
   const details = (await googleFetch(
     `/places/${encodeURIComponent(placeId)}`,
     { method: 'GET' },
-    'id,displayName,formattedAddress,businessStatus,regularOpeningHours'
+    'id,displayName,formattedAddress,businessStatus,regularOpeningHours,currentOpeningHours'
   )) as PlaceDetails
   const periods = details.regularOpeningHours?.periods ?? []
   const place = {
@@ -256,5 +305,6 @@ export async function fetchGoogleHours(location: {
   return {
     place: { ...place, name: place.name || location.title },
     hours: periods.length ? weeklyHoursFromGooglePeriods(periods) : null,
+    special_days: specialDaysFromGoogle(details.currentOpeningHours),
   }
 }

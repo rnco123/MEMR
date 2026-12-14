@@ -27,10 +27,10 @@ type BridgeSyncResult = { ok: true; id: string; action: 'created' | 'updated' } 
 
 type LocationForPortal = Pick<
   AdminLocationRow,
-  'id' | 'external_location_id' | 'title' | 'address' | 'phone' | 'email' | 'opening_hours'
+  'id' | 'external_location_id' | 'title' | 'address' | 'phone' | 'email' | 'opening_hours' | 'special_hours'
 >
 
-/** Pushes one location's shared fields (hours included) to its portal row. */
+/** Pushes one location's shared fields (weekly and special hours included) to its portal row. */
 export async function syncLocationToPortal(location: LocationForPortal): Promise<PortalSyncResult> {
   const base = { location_id: location.id, title: location.title }
   try {
@@ -42,6 +42,7 @@ export async function syncLocationToPortal(location: LocationForPortal): Promise
       phone: location.phone,
       email: location.email,
       opening_hours: location.opening_hours,
+      special_hours: location.special_hours,
     })
     if (!result?.ok) {
       return { ...base, status: 'failed', reason: result?.reason ?? 'The bridge did not confirm the portal write' }
