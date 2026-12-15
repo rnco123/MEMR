@@ -5,11 +5,20 @@ import type { AdminLocationRow } from '@/lib/locations/admin-row'
 import { fetchGoogleHours, GoogleHoursError, sameWeeklyHours, type GooglePlaceSummary } from '@/lib/locations/google-hours'
 import { googleHoursTenantIds, isGoogleHoursTenant } from '@/lib/locations/google-hours-scope'
 import { isStructuredOpeningHours, parseOpeningHours, serializeOpeningHours, type WeeklyHours } from '@/lib/locations/hours'
+import {
+  mergeGoogleSpecialDays,
+  parseSpecialHours,
+  sameSpecialHours,
+  serializeSpecialHours,
+  upcomingSpecialDays,
+  type SpecialDay,
+} from '@/lib/locations/special-hours'
 
 /**
- * Pulls a location's latest hours from Google and saves them through mcm-bridge,
- * which writes the EMR and keeps the portal copy in step, the same path as an
- * admin editing the hours by hand. Server only.
+ * Pulls a location's latest hours from Google — the weekly hours and the special
+ * days of the coming week — and saves them through mcm-bridge, which writes the
+ * EMR and keeps the portal copy in step, the same path as an admin editing the
+ * hours by hand. Server only.
  */
 
 export type GoogleHoursSyncStatus = 'updated' | 'unchanged' | 'preview' | 'skipped' | 'failed'
@@ -23,10 +32,14 @@ export type GoogleHoursSyncResult = {
   google_hours?: WeeklyHours | null
   /** Hours saved on the location before this sync (null when none or free text). */
   current_hours?: WeeklyHours | null
+  /** Special days Google reports for the coming week. */
+  google_special_days?: SpecialDay[]
+  /** Upcoming special hours saved on the location before this sync. */
+  current_special_days?: SpecialDay[]
   reason?: string
 }
 
-type LocationForSync = Pick<AdminLocationRow, 'id' | 'title' | 'address' | 'google_map_url' | 'opening_hours' | 'tenant_id'>
+type LocationForSync = Pick<AdminLocationRow, 'id' | 'title' | 'address' | 'google_map_url' | 'opening_hours' | 'special_hours' | 'tenant_id'>
 
 /** In scope: an active location of a Google-hours tenant with an address or a Maps link to find it by. */
 const isSyncable = (l: AdminLocationRow) =>
@@ -34,7 +47,9 @@ const isSyncable = (l: AdminLocationRow) =>
 
 /**
  * Reads the location's hours from Google; with `apply`, saves them when they
- * differ from what the location has now.
+ * differ from what the location has now. Google's special days are folded into
+ * the saved special hours (see mergeGoogleSpecialDays); only the fields that
+ * changed are sent.
  */
 export async function syncLocationGoogleHours(location: LocationForSync, apply: boolean): Promise<GoogleHoursSyncResult> {
   const base = { location_id: location.id, title: location.title }
@@ -42,6 +57,7 @@ export async function syncLocationGoogleHours(location: LocationForSync, apply: 
     return { ...base, status: 'skipped', reason: "Hours from Google are not turned on for this location's tenant." }
   }
   const current = isStructuredOpeningHours(location.opening_hours) ? parseOpeningHours(location.opening_hours) : null
+  const currentSpecial = parseSpecialHours(location.special_hours)
 
   let found
   try {
@@ -53,15 +69,29 @@ export async function syncLocationGoogleHours(location: LocationForSync, apply: 
     throw err
   }
 
-  const result = { ...base, place: found.place, google_hours: found.hours, current_hours: current }
+  const result = {
+    ...base,
+    place: found.place,
+    google_hours: found.hours,
+    current_hours: current,
+    google_special_days: found.special_days,
+    current_special_days: upcomingSpecialDays(currentSpecial),
+  }
   if (found.place.status === 'CLOSED_PERMANENTLY') {
     return { ...result, status: 'skipped', reason: 'Google lists this place as permanently closed; hours were not changed.' }
   }
   if (!found.hours) return { ...result, status: 'skipped', reason: 'Google lists no opening hours for this place.' }
-  if (current && sameWeeklyHours(current, found.hours)) return { ...result, status: 'unchanged' }
+
+  const mergedSpecial = mergeGoogleSpecialDays(currentSpecial, found.special_days)
+  const weeklyChanged = !(current && sameWeeklyHours(current, found.hours))
+  const specialChanged = !sameSpecialHours(currentSpecial, mergedSpecial)
+  if (!weeklyChanged && !specialChanged) return { ...result, status: 'unchanged' }
   if (!apply) return { ...result, status: 'preview' }
 
-  await bridgePatch(`/locations/${location.id}`, { opening_hours: serializeOpeningHours(found.hours) })
+  const patch: { opening_hours?: string | null; special_hours?: string | null } = {}
+  if (weeklyChanged) patch.opening_hours = serializeOpeningHours(found.hours)
+  if (specialChanged) patch.special_hours = serializeSpecialHours(mergedSpecial)
+  await bridgePatch(`/locations/${location.id}`, patch)
   return { ...result, status: 'updated' }
 }
 

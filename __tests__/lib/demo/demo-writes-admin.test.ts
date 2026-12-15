@@ -14,6 +14,7 @@ const storage = new Map<string, string>()
 }
 
 import { answerDemoRequest } from '@/lib/demo/answer'
+import { demoDate } from '@/lib/demo/fixtures/base'
 import { reloadDemoStoreForTests } from '@/lib/demo/store'
 
 async function call(method: string, path: string, body: unknown = null) {
@@ -73,6 +74,44 @@ describe('admin writes in demo mode', () => {
     expect(created.body.data).toMatchObject({ title: 'Sunrise — Katy', tenant_name: 'Sunrise Family Health' })
     const qr = (await call('GET', '/api/admin/qr')).body.rows as Array<Record<string, unknown>>
     expect(qr.some((r) => r.title === 'Sunrise — Katy')).toBe(true)
+  })
+
+  it('special hours are saved in canonical form, read back after a reload, and can be cleared', async () => {
+    const soon = demoDate(10)
+    const later = demoDate(40)
+    // Out of order, a past date, an untrimmed label and no sources: the save tidies all of it.
+    const loose = JSON.stringify({
+      v: 1,
+      days: [
+        { date: later, closed: false, start: '10:00', end: '14:00', label: '  Short day ' },
+        { date: '2020-01-01', closed: true, label: 'Long gone' },
+        { date: soon, closed: true, label: 'Staff training' },
+      ],
+    })
+    const expected =
+      `{"v":1,"days":[{"date":"${soon}","closed":true,"label":"Staff training","source":"manual"},` +
+      `{"date":"${later}","closed":false,"start":"10:00","end":"14:00","label":"Short day","source":"manual"}]}`
+
+    const saved = await call('PATCH', '/api/admin/locations/9102', { special_hours: loose })
+    expect(saved.body).toMatchObject({ success: true, data: { id: 9102, special_hours: expected } })
+
+    reloadDemoStoreForTests()
+    expect((await call('GET', '/api/admin/locations/9102')).body.data.special_hours).toBe(expected)
+    const list = (await call('GET', '/api/admin/locations?page=1&pageSize=50')).body.data as Array<Record<string, unknown>>
+    expect(list.find((l) => l.id === 9102)).toMatchObject({ special_hours: expected })
+
+    // A partial update that does not mention special hours leaves them alone; null clears them.
+    await call('PATCH', '/api/admin/locations/9102', { phone: '(713) 555-0177' })
+    expect((await call('GET', '/api/admin/locations/9102')).body.data.special_hours).toBe(expected)
+    await call('PATCH', '/api/admin/locations/9102', { special_hours: null })
+    expect((await call('GET', '/api/admin/locations/9102')).body.data.special_hours).toBeNull()
+
+    const created = await call('POST', '/api/admin/locations', { title: 'Sunrise — Cypress', tenant_id: 901, special_hours: loose })
+    expect(created.body.data).toMatchObject({ title: 'Sunrise — Cypress', special_hours: expected })
+
+    // The fixtures ship with upcoming exceptions on the first location.
+    const first = (await call('GET', '/api/admin/locations/9101')).body.data.special_hours as string
+    expect(JSON.parse(first).days.length).toBeGreaterThan(0)
   })
 
   it('approving a signup changes its status and creates the clinic, location and manager', async () => {
@@ -172,10 +211,18 @@ describe('admin writes in demo mode', () => {
     expect(preview.body.data.google_hours.mon.closed).toBe(false)
     expect((await call('GET', '/api/admin/locations/9101')).body.data.opening_hours).toBe(before)
 
+    expect(preview.body.data.google_special_days.length).toBeGreaterThan(0)
+    expect(preview.body.data.current_special_days.length).toBeGreaterThan(0)
+
     const applied = await call('POST', '/api/admin/locations/9101/google-hours', { apply: true })
     expect(applied.body.data.status).toBe('updated')
-    const after = (await call('GET', '/api/admin/locations/9101')).body.data.opening_hours
+    const afterRow = (await call('GET', '/api/admin/locations/9101')).body.data
+    const after = afterRow.opening_hours
     expect(after).not.toBe(before)
+    // Google's special days were folded into the saved ones; the typed ones stay.
+    const specialDays = JSON.parse(afterRow.special_hours).days as Array<{ source: string }>
+    expect(specialDays.some((d) => d.source === 'google')).toBe(true)
+    expect(specialDays.some((d) => d.source === 'manual')).toBe(true)
 
     const again = await call('POST', '/api/admin/locations/9101/google-hours', { apply: false })
     expect(again.body.data.status).toBe('unchanged')

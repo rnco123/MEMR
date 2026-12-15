@@ -4,6 +4,7 @@ import { requireAdminUser } from '@/lib/admin-auth'
 import { revalidateCache } from '@/lib/cache'
 import { logAuditEvent } from '@/lib/audit-server'
 import type { AdminLocationRow } from '@/lib/locations/admin-row'
+import { canonicalSpecialHours } from '@/lib/locations/special-hours'
 import { locationUpdateSchema } from '@/lib/validation'
 import { bridgeGet, bridgePatch } from '@/lib/bridge/sync'
 
@@ -49,6 +50,8 @@ export async function PATCH(request: Request, { params }: { params: { id: string
     // caller actually included.
     const sent = new Set(Object.keys(body as Record<string, unknown>))
     const patch = Object.fromEntries(Object.entries(parsed.data).filter(([key]) => sent.has(key)))
+    // Special hours are stored as canonical JSON (validated, sorted, past dates dropped).
+    if ('special_hours' in patch) patch.special_hours = canonicalSpecialHours(parsed.data.special_hours)
 
     const result = await bridgePatch<{ data: AdminLocationRow; portal_synced: boolean }>(
       `/locations/${locationId}`,

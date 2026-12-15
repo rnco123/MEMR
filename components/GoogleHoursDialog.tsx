@@ -5,6 +5,11 @@ import { toast } from 'sonner'
 import { useT } from '@/lib/i18n'
 import { WEEKDAY_KEYS, type DayHours, type WeeklyHours } from '@/lib/locations/hours'
 import type { GoogleHoursSyncResult } from '@/lib/locations/google-hours-sync'
+import { formatSpecialDay, type SpecialDay } from '@/lib/locations/special-hours'
+
+/** True when the saved special hours already say the same for that date. */
+const alreadySaved = (saved: SpecialDay[] | undefined, day: SpecialDay) =>
+  (saved ?? []).some((s) => s.date === day.date && s.closed === day.closed && (s.closed || (s.start === day.start && s.end === day.end)))
 
 type SyncResponse = { success?: boolean; data?: GoogleHoursSyncResult; error?: string }
 
@@ -23,7 +28,7 @@ export function GoogleHoursDialog({
   onClose: () => void
   onApplied: () => void
 }) {
-  const { t } = useT()
+  const { t, language } = useT()
   const [result, setResult] = useState<GoogleHoursSyncResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -156,6 +161,23 @@ export function GoogleHoursDialog({
                   })}
                 </tbody>
               </table>
+            ) : null}
+
+            {result.google_special_days && result.google_special_days.length > 0 ? (
+              <div className="mt-4 rounded-lg border border-slate-100 px-3 py-2 text-sm">
+                <p className="text-xs font-medium text-slate-500">{t('locations.google_hours.special_days')}</p>
+                <ul className="mt-1 space-y-0.5">
+                  {result.google_special_days.map((day) => (
+                    <li
+                      key={day.date}
+                      className={alreadySaved(result.current_special_days, day) ? 'text-slate-500' : 'font-semibold text-slate-900'}
+                    >
+                      {formatSpecialDay(day, language, { closed: t('locations.hours_closed') })}
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-1 text-xs text-slate-500">{t('locations.google_hours.special_days_hint')}</p>
+              </div>
             ) : null}
 
             {message ? <p className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">{message}</p> : null}

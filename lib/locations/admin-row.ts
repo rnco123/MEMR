@@ -1,5 +1,5 @@
 export const LOCATION_ADMIN_SELECT =
-  'id, title, location_code, location_group, address, phone, email, opening_hours, google_map_url, is_active, tenant_id, external_location_id, created_at, updated_at, tenants:tenant_id (id, name, tenant_code)'
+  'id, title, location_code, location_group, address, phone, email, opening_hours, special_hours, google_map_url, is_active, tenant_id, external_location_id, created_at, updated_at, tenants:tenant_id (id, name, tenant_code)'
 
 export type AdminLocationRow = {
   id: number
@@ -10,6 +10,8 @@ export type AdminLocationRow = {
   phone: string | null
   email: string | null
   opening_hours: string | null
+  /** Holiday exceptions as JSON text; see lib/locations/special-hours.ts. */
+  special_hours: string | null
   google_map_url: string | null
   is_active: boolean
   tenant_id: number | null
@@ -48,6 +50,7 @@ export function normalizeAdminLocationRow(row: Record<string, unknown>): AdminLo
     phone: (row.phone as string | null) ?? null,
     email: (row.email as string | null) ?? null,
     opening_hours: (row.opening_hours as string | null) ?? null,
+    special_hours: (row.special_hours as string | null) ?? null,
     google_map_url: (row.google_map_url as string | null) ?? null,
     is_active: row.is_active !== false,
     tenant_id: tenantId,

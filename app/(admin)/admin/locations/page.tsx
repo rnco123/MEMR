@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { LoadingSpinner } from '@/components/LoadingSpinner'
 import { withRoleProtection } from '@/lib/hoc/withRoleProtection'
 import { LocationHoursEditor } from '@/components/LocationHoursEditor'
+import { LocationSpecialHoursEditor } from '@/components/LocationSpecialHoursEditor'
 import { AddressLookupInput } from '@/components/AddressLookupInput'
 import { LocationQrDialog } from '@/components/LocationQrDialog'
 import { GoogleHoursDialog } from '@/components/GoogleHoursDialog'
@@ -16,6 +17,7 @@ import {
   isStructuredOpeningHours,
   serializeOpeningHours,
 } from '@/lib/locations/hours'
+import { formatSpecialHoursLines, parseSpecialHours } from '@/lib/locations/special-hours'
 import { suggestNextTenantCode } from '@/lib/locations/suggest-codes'
 import { useTenantColors } from '@/lib/configurations/use-tenant-colors'
 import { useT } from '@/lib/i18n'
@@ -32,6 +34,7 @@ type LocationRow = {
   phone: string | null
   email: string | null
   opening_hours: string | null
+  special_hours: string | null
   google_map_url: string | null
   is_active: boolean
   tenant_id: number | null
@@ -49,6 +52,8 @@ type LocationForm = {
   phone: string
   email: string
   opening_hours: string
+  /** Holiday exceptions as JSON text ('' for none). */
+  special_hours: string
   google_map_url: string
 }
 
@@ -60,6 +65,7 @@ const blankForm = (tenantId: number | null = null): LocationForm => ({
   phone: '',
   email: '',
   opening_hours: serializeOpeningHours(DEFAULT_WEEKLY_HOURS) ?? '',
+  special_hours: '',
   google_map_url: '',
 })
 
@@ -109,7 +115,7 @@ function MapLinkHint({
 }
 
 function AdminLocationsPage() {
-  const { t } = useT()
+  const { t, language } = useT()
   // Tenant brand colors come from Admin → Configurations.
   const { badgeStyleForTenant } = useTenantColors()
   const [rows, setRows] = useState<LocationRow[]>([])
@@ -356,6 +362,7 @@ function AdminLocationsPage() {
           phone: createForm.phone.trim() || null,
           email: createForm.email.trim() || null,
           opening_hours: createForm.opening_hours.trim() || null,
+          special_hours: createForm.special_hours || null,
           google_map_url: createForm.google_map_url.trim() || null,
         }),
       })
@@ -384,6 +391,7 @@ function AdminLocationsPage() {
       phone: row.phone ?? '',
       email: row.email ?? '',
       opening_hours: row.opening_hours ?? '',
+      special_hours: row.special_hours ?? '',
       google_map_url: row.google_map_url ?? '',
     })
   }
@@ -409,6 +417,7 @@ function AdminLocationsPage() {
           phone: editForm.phone.trim() || null,
           email: editForm.email.trim() || null,
           opening_hours: editForm.opening_hours.trim() || null,
+          special_hours: editForm.special_hours || null,
           google_map_url: editForm.google_map_url.trim() || null,
         }),
       })
@@ -539,6 +548,14 @@ function AdminLocationsPage() {
         <LocationHoursEditor
           value={form.opening_hours}
           onChange={(opening_hours) => setForm((f) => ({ ...f, opening_hours }))}
+        />
+      </div>
+      <div className="md:col-span-2">
+        <label className="text-sm text-slate-700">{t('locations.special_hours.heading')}</label>
+        <p className="mt-0.5 text-xs text-slate-400">{t('locations.special_hours.hint')}</p>
+        <LocationSpecialHoursEditor
+          value={form.special_hours}
+          onChange={(special_hours) => setForm((f) => ({ ...f, special_hours }))}
         />
       </div>
       <div className="md:col-span-2">
@@ -753,6 +770,10 @@ function AdminLocationsPage() {
           <ul className="divide-y divide-purple-100">
             {rows.map((row) => {
               const isEditing = editingId === row.id
+              // The next few holiday exceptions, under the weekly hours.
+              const specialLines = row.special_hours
+                ? formatSpecialHoursLines(parseSpecialHours(row.special_hours), language, { closed: t('locations.hours_closed') })
+                : []
               return (
                 <li
                   key={row.id}
@@ -818,6 +839,15 @@ function AdminLocationsPage() {
                                 },
                                 closed: t('locations.hours_closed'),
                               }) ?? row.opening_hours}
+                            </p>
+                          ) : null}
+                          {specialLines.length > 0 ? (
+                            <p className="text-xs text-amber-800">
+                              <span className="font-medium">{t('locations.special_hours.heading')}: </span>
+                              {specialLines.slice(0, 3).join(' · ')}
+                              {specialLines.length > 3
+                                ? ` · ${t('locations.special_hours.more', { count: specialLines.length - 3 })}`
+                                : ''}
                             </p>
                           ) : null}
                           {row.address ? (

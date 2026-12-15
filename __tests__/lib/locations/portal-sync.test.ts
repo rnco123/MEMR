@@ -19,6 +19,7 @@ const location = {
   phone: '7135551234',
   email: 'main@clinic.test',
   opening_hours: '{"v":1,"days":{}}',
+  special_hours: null,
 }
 
 const row = (overrides: Record<string, unknown> = {}) => ({
@@ -58,6 +59,7 @@ describe('syncLocationToPortal', () => {
       phone: '7135551234',
       email: 'main@clinic.test',
       opening_hours: '{"v":1,"days":{}}',
+      special_hours: null,
     })
   })
 

@@ -84,7 +84,8 @@ export function isStructuredOpeningHours(raw: string | null | undefined): boolea
   }
 }
 
-function formatTime12h(time24: string): string {
+/** "17:30" → "5:30 PM". */
+export function formatTime12h(time24: string): string {
   const [hourText, minuteText] = time24.split(':')
   const hour = Number(hourText)
   const minute = Number(minuteText)

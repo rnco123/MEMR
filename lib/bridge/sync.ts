@@ -32,6 +32,7 @@ export type LocationSyncPayload = {
   phone?: string | null
   email?: string | null
   opening_hours?: string | null
+  special_hours?: string | null
   google_map_url?: string | null
   is_active?: boolean
 }
