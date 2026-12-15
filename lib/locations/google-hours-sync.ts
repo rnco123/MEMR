@@ -2,7 +2,7 @@ import { AppError } from '@/lib/api-error-handler'
 import { bridgeGet, bridgePatch } from '@/lib/bridge/sync'
 import { revalidateCache } from '@/lib/cache'
 import type { AdminLocationRow } from '@/lib/locations/admin-row'
-import { fetchGoogleHours, GoogleHoursError, sameWeeklyHours, type GooglePlaceSummary } from '@/lib/locations/google-hours'
+import { fetchGoogleHours, GoogleHoursError, sameWeeklyHours, type GooglePlaceSummary, type SpecialDaysSource } from '@/lib/locations/google-hours'
 import { googleHoursTenantIds, isGoogleHoursTenant } from '@/lib/locations/google-hours-scope'
 import { isStructuredOpeningHours, parseOpeningHours, serializeOpeningHours, type WeeklyHours } from '@/lib/locations/hours'
 import {
@@ -32,8 +32,9 @@ export type GoogleHoursSyncResult = {
   google_hours?: WeeklyHours | null
   /** Hours saved on the location before this sync (null when none or free text). */
   current_hours?: WeeklyHours | null
-  /** Special days Google reports for the coming week. */
+  /** Special days from Google: the coming week (places) or every exception on the listing (business_profile). */
   google_special_days?: SpecialDay[]
+  google_special_days_source?: SpecialDaysSource
   /** Upcoming special hours saved on the location before this sync. */
   current_special_days?: SpecialDay[]
   reason?: string
@@ -75,6 +76,7 @@ export async function syncLocationGoogleHours(location: LocationForSync, apply: 
     google_hours: found.hours,
     current_hours: current,
     google_special_days: found.special_days,
+    google_special_days_source: found.special_days_source,
     current_special_days: upcomingSpecialDays(currentSpecial),
   }
   if (found.place.status === 'CLOSED_PERMANENTLY') {

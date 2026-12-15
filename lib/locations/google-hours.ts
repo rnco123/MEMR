@@ -1,4 +1,5 @@
 import { DEFAULT_WEEKLY_HOURS, WEEKDAY_KEYS, type WeekdayKey, type WeeklyHours } from '@/lib/locations/hours'
+import { fetchBusinessProfileSpecialDays } from '@/lib/locations/google-business'
 import { isIsoDate, type SpecialDay } from '@/lib/locations/special-hours'
 
 /**
@@ -10,7 +11,9 @@ import { isIsoDate, type SpecialDay } from '@/lib/locations/special-hours'
  * one opening span per day, from the first opening to the last closing, so a
  * lunch break on Google becomes one continuous span here. Google's special days
  * (holidays in the coming week, from currentOpeningHours) become special-hours
- * entries the same way.
+ * entries the same way. With the Google Business Profile connected
+ * (google-business.ts), every exception entered on the listing is used instead
+ * of that one-week view.
  *
  * Needs GOOGLE_MAPS_API_KEY with the Places API (New) enabled. Server only.
  */
@@ -19,12 +22,19 @@ const PLACES_BASE = 'https://places.googleapis.com/v1'
 
 export type GooglePlaceSummary = { id: string; name: string; address: string | null; status: string | null }
 
+export type SpecialDaysSource = 'places' | 'business_profile'
+
 export type GoogleHoursResult = {
   place: GooglePlaceSummary
   /** null when Google lists no regular hours for the place. */
   hours: WeeklyHours | null
-  /** Days in the coming week whose hours differ from the regular ones (holidays); source 'google'. */
+  /**
+   * Days whose hours differ from the regular ones (holidays), source 'google':
+   * the coming week from Places, or every exception entered on the listing when
+   * the Google Business Profile is connected.
+   */
   special_days: SpecialDay[]
+  special_days_source: SpecialDaysSource
 }
 
 export class GoogleHoursError extends Error {
@@ -302,9 +312,38 @@ export async function fetchGoogleHours(location: {
       'GOOGLE_PLACE_NOT_FOUND'
     )
   }
+  const fromPlaces = specialDaysFromGoogle(details.currentOpeningHours)
+  const profile = await businessProfileSpecialDays(details.id)
   return {
     place: { ...place, name: place.name || location.title },
     hours: periods.length ? weeklyHoursFromGooglePeriods(periods) : null,
-    special_days: specialDaysFromGoogle(details.currentOpeningHours),
+    special_days: profile ? mergeSpecialDaySources(profile.days, fromPlaces) : fromPlaces,
+    special_days_source: profile ? 'business_profile' : 'places',
   }
+}
+
+/**
+ * Special days from the connected Google Business Profile, or null when it is
+ * not connected, does not list this place, or cannot be read (logged; the
+ * Places result stands).
+ */
+async function businessProfileSpecialDays(placeId: string): Promise<{ days: SpecialDay[] } | null> {
+  try {
+    const result = await fetchBusinessProfileSpecialDays(placeId)
+    if (result.status === 'ok') return result
+    if (result.status === 'not_on_profile') {
+      console.warn(`[google-hours] place ${placeId} is not on the connected Google Business Profile; using Places special days only`)
+    }
+    return null
+  } catch (err) {
+    console.error('[google-hours] Google Business Profile unavailable, using Places special days only:', err)
+    return null
+  }
+}
+
+/** Union by date; the profile's entry wins, Places only mirrors it. */
+export function mergeSpecialDaySources(profile: readonly SpecialDay[], places: readonly SpecialDay[]): SpecialDay[] {
+  const byDate = new Map(places.map((day) => [day.date, day]))
+  for (const day of profile) byDate.set(day.date, day)
+  return [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
 }

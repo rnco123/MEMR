@@ -176,8 +176,10 @@ export function GoogleHoursDialog({
                     </li>
                   ))}
                 </ul>
-                <p className="mt-1 text-xs text-slate-500">{t('locations.google_hours.special_days_hint')}</p>
+                <p className="mt-1 text-xs text-slate-500">{t(result.google_special_days_source === 'business_profile' ? 'locations.google_hours.special_days_hint_profile' : 'locations.google_hours.special_days_hint')}</p>
               </div>
+            ) : result.google_special_days ? (
+              <p className="mt-4 text-xs text-slate-500">{t(result.google_special_days_source === 'business_profile' ? 'locations.google_hours.special_days_none_profile' : 'locations.google_hours.special_days_none')}</p>
             ) : null}
 
             {message ? <p className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">{message}</p> : null}

@@ -11,6 +11,7 @@ import {
   weeklyHoursFromGooglePeriods,
   type GoogleCurrentHours,
 } from '@/lib/locations/google-hours'
+import { resetBusinessProfileCache } from '@/lib/locations/google-business'
 import { msUntilNextRun } from '@/lib/locations/google-hours-schedule'
 import { DEFAULT_WEEKLY_HOURS, parseOpeningHours, serializeOpeningHours } from '@/lib/locations/hours'
 import { serializeSpecialHours, type SpecialDay } from '@/lib/locations/special-hours'
@@ -311,6 +312,74 @@ describe('fetchGoogleHours', () => {
   it('reports a place Google cannot find', async () => {
     fakeGoogle({ body: {} })
     await expect(fetchGoogleHours(LOCATION)).rejects.toMatchObject({ code: 'GOOGLE_PLACE_NOT_FOUND' })
+  })
+})
+
+describe('fetchGoogleHours with the Google Business Profile connected', () => {
+  const BUSINESS_ENV = ['GOOGLE_BUSINESS_CLIENT_ID', 'GOOGLE_BUSINESS_CLIENT_SECRET', 'GOOGLE_BUSINESS_REFRESH_TOKEN'] as const
+  const savedEnv: Record<string, string | undefined> = {}
+  let quiet: jest.SpyInstance[] = []
+  beforeEach(() => {
+    for (const key of BUSINESS_ENV) {
+      savedEnv[key] = process.env[key]
+      process.env[key] = 'set'
+    }
+    resetBusinessProfileCache()
+    quiet = [jest.spyOn(console, 'error').mockImplementation(() => {}), jest.spyOn(console, 'warn').mockImplementation(() => {})]
+  })
+  afterEach(() => {
+    for (const key of BUSINESS_ENV) {
+      if (savedEnv[key] === undefined) delete process.env[key]
+      else process.env[key] = savedEnv[key]
+    }
+    resetBusinessProfileCache()
+    for (const spy of quiet) spy.mockRestore()
+  })
+  const link = { ...LOCATION, google_map_url: 'https://maps.google.com/?q=place_id:ChIJplace' }
+  const profileAuth = [
+    { body: { access_token: 'access', expires_in: 3600 } },
+    { body: { accounts: [{ name: 'accounts/1' }] } },
+    { body: { locations: [{ name: 'locations/9', title: 'Clinic', metadata: { placeId: 'ChIJplace' } }] } },
+  ]
+
+  it("uses the listing's special hours, months ahead, over the one-week Places view", async () => {
+    const current: GoogleCurrentHours = {
+      periods: [{ open: point('2030-12-18', 9, 0, 3), close: point('2030-12-18', 12, 0, 3) }],
+      specialDays: [{ date: gdate('2030-12-18') }],
+    }
+    fakeGoogle(details(WEEKDAY_PERIODS, 'OPERATIONAL', current), ...profileAuth, {
+      body: {
+        specialHours: {
+          specialHourPeriods: [
+            { startDate: { year: 2030, month: 12, day: 18 }, openTime: { hours: 9 }, closeTime: { hours: 13 } },
+            { startDate: { year: 2030, month: 12, day: 25 }, closed: true },
+            { startDate: { year: 2031, month: 1, day: 1 }, openTime: { hours: 12 }, closeTime: { hours: 19 } },
+          ],
+        },
+      },
+    })
+    const found = await fetchGoogleHours(link)
+    expect(found.special_days_source).toBe('business_profile')
+    expect(found.special_days).toEqual([
+      { date: '2030-12-18', closed: false, start: '09:00', end: '13:00', source: 'google' },
+      { date: '2030-12-25', closed: true, source: 'google' },
+      { date: '2031-01-01', closed: false, start: '12:00', end: '19:00', source: 'google' },
+    ])
+  })
+
+  it('falls back to the Places special days when the profile cannot be read', async () => {
+    const current: GoogleCurrentHours = { periods: [], specialDays: [{ date: gdate('2030-12-25') }] }
+    fakeGoogle(details(WEEKDAY_PERIODS, 'OPERATIONAL', current), { status: 400, body: { error: 'invalid_grant' } })
+    const found = await fetchGoogleHours(link)
+    expect(found.special_days_source).toBe('places')
+    expect(found.special_days).toEqual([{ date: '2030-12-25', closed: true, source: 'google' }])
+  })
+
+  it('keeps the Places view for a place the profile does not list', async () => {
+    fakeGoogle(details(), ...profileAuth.slice(0, 2), { body: { locations: [] } })
+    const found = await fetchGoogleHours(link)
+    expect(found.special_days_source).toBe('places')
+    expect(found.special_days).toEqual([])
   })
 })
 
