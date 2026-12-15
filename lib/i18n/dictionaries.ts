@@ -1264,6 +1264,9 @@ const en: Dictionary = {
     'Holidays Google lists for the coming week. Applying saves them as special hours, replacing saved entries for the same dates.',
   'locations.google_hours.special_days_none':
     'Google lists no holiday hours for this location in the next 7 days. Google shares them only a week ahead, so type later holidays in the Special hours section.',
+  'locations.google_hours.special_days_hint_profile':
+    'Special hours entered on the Google Business Profile, holidays months ahead included. Applying saves them as special hours, replacing saved entries for the same dates.',
+  'locations.google_hours.special_days_none_profile': 'The Google Business Profile lists no special hours for this location.',
   'locations.portal_sync.button': 'Sync to portal',
   'locations.portal_sync.button_hint': "Push this location's details and opening hours to the patient portal through the bridge",
   'locations.portal_sync.syncing': 'Syncing…',
@@ -3504,6 +3507,9 @@ const es: Dictionary = {
     'Festivos que Google indica para la próxima semana. Al aplicar se guardan como horario especial y reemplazan las entradas guardadas para esas fechas.',
   'locations.google_hours.special_days_none':
     'Google no indica horario festivo para esta ubicación en los próximos 7 días. Google solo lo comparte con una semana de antelación; escribe los festivos posteriores en la sección Horario especial.',
+  'locations.google_hours.special_days_hint_profile':
+    'Horario especial registrado en el Perfil de Empresa de Google, incluidos los festivos de los próximos meses. Al aplicar se guardan como horario especial y reemplazan las entradas guardadas para esas fechas.',
+  'locations.google_hours.special_days_none_profile': 'El Perfil de Empresa de Google no indica horario especial para esta ubicación.',
   'locations.portal_sync.button': 'Sincronizar al portal',
   'locations.portal_sync.button_hint': 'Enviar los datos y el horario de esta ubicación al portal del paciente a través del bridge',
   'locations.portal_sync.syncing': 'Sincronizando…',
