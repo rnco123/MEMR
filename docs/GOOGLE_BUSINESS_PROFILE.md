@@ -15,14 +15,16 @@ Without the Business Profile connection, a holiday typed on the Google listing a
 2. **Request API access.** Google gates these APIs. Submit the [GBP API contact form](https://support.google.com/business/contact/api_default) as "Application for Basic API Access" with the project number, from a Google account that is an owner or manager of the clinic's Business Profile. The listing must be verified and active for 60+ days and show the clinic website. Google emails when approved; the quota for the APIs goes from 0 to 300 requests per minute.
 3. **Enable the APIs** in the project once approved: *My Business Account Management API* and *My Business Business Information API*.
 4. **OAuth consent screen.** Choose *Internal* if the clinic uses Google Workspace. Otherwise choose *External* and **publish** it to Production; a consent screen left in "Testing" issues refresh tokens that expire after seven days.
-5. **OAuth client.** Create one of type **Desktop app**. Copy the client id and secret.
+5. **OAuth client.** Create one of type **Desktop app** and download its JSON, or copy the client id and secret. A **Web application** client also works if you add exactly `http://127.0.0.1:8765/` under its "Authorized redirect URIs" and pass `--port 8765` below.
 6. **Refresh token.** On any machine with Node 18+:
 
    ```sh
    node scripts/google-business-auth.mjs <client id> <client secret>
+   # or, with the downloaded client JSON and a Web application client:
+   node scripts/google-business-auth.mjs client_secret_….json --port 8765 --out ~/emr-google-business.env
    ```
 
-   Open the printed URL, sign in as a Business Profile owner or manager, and approve. The script prints the three values to add to the EMR host and then lists the accounts and listings the token can see. An error here about quota or permission means step 2 is not complete yet.
+   Open the printed URL, sign in as a Business Profile owner or manager, and approve. The script prints the three values to add to the EMR host (or writes them to the `--out` file, readable by you only) and then lists the accounts and listings the token can see. An error here about quota or permission means step 2 is not complete yet.
 7. **Set the variables** on the EMR host (staging first, then production) and redeploy:
 
    ```
