@@ -17,6 +17,8 @@ type SoapFields = {
   plan_text: string
 }
 
+type SoapCheckItem = { level: 'block' | 'warn'; code: string; message: string }
+
 type AiSoap = {
   id?: number
   created_at?: string
@@ -116,6 +118,9 @@ export function EncounterSoapPanel({
   const [amending, setAmending] = useState(false)
   const [amendmentForm, setAmendmentForm] = useState<SoapFields>(blankForm)
   const [savingAmendment, setSavingAmendment] = useState(false)
+  // Template checks from the last generation or save: blocks stop signing,
+  // warnings are informational.
+  const [checks, setChecks] = useState<{ blocks: SoapCheckItem[]; warnings: SoapCheckItem[] }>({ blocks: [], warnings: [] })
 
   const isCompleted = encounterStatus === 'completed'
 
@@ -231,6 +236,10 @@ export function EncounterSoapPanel({
         throw new Error(json?.message || json?.error || t('encounter_modal.soap_reset_failed'))
       }
       setForm(soapFromAi(json.note as AiSoap))
+      setChecks({
+        blocks: Array.isArray(json.blocks) ? (json.blocks as SoapCheckItem[]) : [],
+        warnings: Array.isArray(json.warnings) ? (json.warnings as SoapCheckItem[]) : [],
+      })
       if (!hasDoctorSoap) setSeededFromAi(true)
     } catch (e) {
       if (aiSoap) {
@@ -271,9 +280,15 @@ export function EncounterSoapPanel({
       const json = await res.json()
       if (!res.ok) {
         if (isForbiddenResponse(res.status)) return
+        if (res.status === 422 && Array.isArray(json.blocks)) {
+          setChecks((prev) => ({ ...prev, blocks: json.blocks as SoapCheckItem[] }))
+          toast.error(t('encounter_modal.soap_blocks_title'))
+          return
+        }
         throw new Error(json.error || t('encounter_modal.soap_save_failed'))
       }
 
+      setChecks({ blocks: [], warnings: Array.isArray(json.warnings) ? (json.warnings as SoapCheckItem[]) : [] })
       setDoctorSoap(json.doctor_soap as DoctorSoap)
       setLastAudit((json.last_audit as SoapAudit | null) ?? null)
       setForm(soapFromDoctor(json.doctor_soap as DoctorSoap))
@@ -512,6 +527,27 @@ export function EncounterSoapPanel({
           ) : null}
         </div>
       </div>
+
+      {checks.blocks.length ? (
+        <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
+          <p className="font-semibold">{t('encounter_modal.soap_blocks_title')}</p>
+          <ul className="mt-1 list-disc pl-5 space-y-0.5">
+            {checks.blocks.map((c, i) => (
+              <li key={`${c.code}-${i}`}>{c.message}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {checks.warnings.length ? (
+        <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <p className="font-semibold">{t('encounter_modal.soap_warnings_title')}</p>
+          <ul className="mt-1 list-disc pl-5 space-y-0.5">
+            {checks.warnings.map((c, i) => (
+              <li key={`${c.code}-${i}`}>{c.message}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
 
       {!hasAnySoap && !editing ? (
         <p className="text-slate-600">{t('encounter_modal.soap_not_available')}</p>

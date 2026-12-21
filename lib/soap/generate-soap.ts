@@ -1,34 +1,34 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { config } from '@/lib/config'
 import { ValidationError } from '@/lib/api-error-handler'
-import { loadIntakeForEncounter } from '@/lib/encounters/load-intake-for-encounter'
-import { loadLatestVitalsForEncounter } from '@/lib/vitals/save-encounter-vitals'
-import { loadEncounterPhysicalExamination } from '@/lib/encounter/physical-examination-store'
-import { formatRosExamForContext } from '@/lib/encounter/physical-examination'
 import { cleanSoapSection } from '@/lib/soap/clean-soap-section'
-import { buildSubjectiveFromIntake, buildObjectiveFromChart } from '@/lib/soap/soap-sections'
+import { loadSoapChart } from '@/lib/soap/load-soap-chart'
+import { I693_CHIEF_COMPLAINT, MISSING } from '@/lib/soap/soap-phrases'
+import {
+  buildObjectiveSection,
+  buildSignatureLine,
+  buildSubjectiveSection,
+  type SoapChart,
+} from '@/lib/soap/soap-sections'
+import { validateSoapNote, type SoapCheck } from '@/lib/soap/soap-validation'
 
 /**
- * In-app SOAP note generation — replaces the env-dependent Railway
- * microservice so the EMR is self-contained.
+ * In-app SOAP note generation following the AI SOAP Note Template (Oct 2026).
  *
- * Ground truth first: Subjective is assembled deterministically from the
- * patient-reported intake form, Objective from measured vitals + the physical
- * examination (see lib/soap/soap-sections). AI never overwrites chart-derived
- * text — it only writes Assessment/Plan (clinical reasoning that can't be
- * derived mechanically) and fills Subjective/Objective when the chart has
- * nothing for them.
+ * Ground truth first: Subjective and Objective are rendered deterministically
+ * from the chart (lib/soap/soap-sections) in the template's fixed order, with
+ * full words and "[MISSING]" for anything the chart does not hold. The model
+ * only drafts Assessment and Plan from that rendered note and must follow the
+ * same conditional rules (I-693 diagnosis 1, pregnancy lines, contraindicated
+ * live vaccines). It never sees a field it could "fill in".
+ *
+ * The code-side checks in lib/soap/soap-validation run on every generation and
+ * again before signing; the model's own WARNINGS are a helper only.
  *
  * Degrades gracefully: with no OpenAI key (or an AI failure) the chart-derived
- * sections still save, so SOAP keeps working with zero external dependencies.
- *
- * Exception — medicalStyle: the "Reset from AI" button is the clinician's
- * explicit opt-in to have ALL four sections rendered in standard medical
- * documentation language. Facts still may not change; only the wording is
- * converted, and the clinician reviews the result before saving.
+ * sections still save and the clinician writes Assessment/Plan by hand.
  */
 
-/** Clinical reasoning needs a step up from the gpt-4o-mini used for light tasks. */
 const DEFAULT_SOAP_MODEL = 'gpt-4o'
 
 export type GeneratedSoapNote = {
@@ -39,49 +39,76 @@ export type GeneratedSoapNote = {
   /** 'full' = AI completed A/P; 'chart_only' = deterministic sections only. */
   mode: 'full' | 'chart_only'
   model: string | null
+  /** Items the clinician must fix before signing. */
+  blocks: SoapCheck[]
+  /** Items shown in a banner; signing is still allowed. */
+  warnings: SoapCheck[]
 }
 
 const s = (v: unknown) => (v == null ? '' : String(v).trim())
 
-const AI_SYSTEM = `You are a clinical documentation assistant drafting SOAP notes for licensed clinicians to review in an outpatient/telehealth EMR.
+export const AI_SYSTEM = `You are a clinical documentation assistant for the Clinic MD EMR.
+You convert structured encounter data into a SOAP note. You do not
+diagnose, examine, or add clinical facts. You only organize and phrase
+what the encounter data contains.
 
-STRICT RULES:
-- Base every statement ONLY on the chart data provided. Never invent symptoms, findings, results, or history.
-- This is a draft for clinician review, not medical advice or a final diagnosis.
-- Concise professional clinical wording in standard medical documentation style; no markdown, no section labels inside the text.
+CORE RULE: Sort every item by its source.
+- Patient reported it (CC, HPI, ROS, history) -> SUBJECTIVE
+- Clinician observed, measured, or tested it (vitals, exam, labs,
+  imaging) -> OBJECTIVE
+- Clinician's diagnoses -> ASSESSMENT
+- Clinician's orders and instructions -> PLAN
+ROS is never placed in Objective. Exam findings are never placed in
+Subjective.
 
-Respond with a JSON object only:
+The SUBJECTIVE and OBJECTIVE sections are already rendered by the EMR and
+are final: do not rewrite them. Write only the ASSESSMENT and the PLAN.
+
+VALUES:
+- Never output the single letter "N". Use full words.
+- Never fill a missing field. "${MISSING}" in the rendered note means the
+  chart does not hold it; do not guess it and do not diagnose from it.
+- Do not add diagnoses that the rendered note does not support (for
+  example, never add obesity from a BMI alone); the provider adds those.
+
+ASSESSMENT: a numbered diagnosis list, one per line ("1. ...").
+PLAN: numbered items matched to the diagnoses, one per line ("1. ...").
+
+CONDITIONAL RULES:
+- Pregnant: add "Pregnancy, [weeks] weeks" to Assessment (use
+  "${MISSING} weeks" when the weeks are missing) and "Continue prenatal
+  care with OB" to Plan. If MMR or varicella is due, write
+  "MMR and varicella contraindicated in pregnancy - not medically
+  appropriate" in the Plan.
+- Visit type I-693: Diagnosis 1 is "${I693_CHIEF_COMPLAINT}". List the
+  I-693 labs in the Plan; results pending means "I-693 labs drawn;
+  results pending. Complete I-693 when results return." Note any vaccine
+  not given as "not medically appropriate" with the reason. Never print a
+  pain or severity score.
+
+OUTPUT: a JSON object only:
 {
-  "assessment": "clinical impression grounded in the data",
-  "plan": "suggested next steps, numbered lines",
-  "subjective": "only when asked, else empty string",
-  "objective": "only when asked, else empty string"
-}`
+  "assessment": "numbered diagnoses, one per line",
+  "plan": "numbered plan items, one per line",
+  "warnings": ["each missing or inconsistent item you noticed, or none"]
+}
+Do not add commentary, advice, or text outside the JSON.`
 
-async function completeSoapWithOpenAI(args: {
-  context: string
-  needSubjective: boolean
-  needObjective: boolean
-  medicalStyle: boolean
-}): Promise<{ assessment: string; plan: string; subjective: string; objective: string; model: string }> {
+async function completeAssessmentPlanWithOpenAI(args: {
+  renderedNote: string
+  visitType: SoapChart['visitType']
+  pregnant: boolean
+}): Promise<{ assessment: string; plan: string; aiWarnings: string[]; model: string }> {
   const key = (process.env.OPENAI_API_KEY || config.openai.apiKey || '').trim()
   if (!key) throw new Error('OPENAI_API_KEY is not configured')
   const model = (process.env.OPENAI_SOAP_MODEL || DEFAULT_SOAP_MODEL).trim()
 
-  const restyle =
-    'Rewrite it in standard medical documentation language (accepted clinical terminology and abbreviations). Preserve every fact exactly — do not add, remove, or reinterpret anything.'
-  const wants = [
-    'Write the ASSESSMENT and PLAN.',
-    args.needSubjective
-      ? 'The chart has no intake data: also draft the SUBJECTIVE from whatever patient-reported information appears in the context.'
-      : args.medicalStyle
-        ? `The SUBJECTIVE in the context is the patient's own words. ${restyle}`
-        : 'Subjective is already documented from the chart — return "" for subjective.',
-    args.needObjective
-      ? 'The chart has no vitals/exam data: also draft the OBJECTIVE from whatever measured information appears in the context.'
-      : args.medicalStyle
-        ? 'Rewrite the OBJECTIVE in the context in standard medical documentation format. Preserve every measurement and finding exactly — do not add, remove, or reinterpret anything.'
-        : 'Objective is already documented from the chart — return "" for objective.',
+  const context = [
+    `VISIT TYPE: ${args.visitType === 'i693' ? 'I-693 immigration medical exam' : 'general visit'}`,
+    `PREGNANT: ${args.pregnant ? 'yes' : 'no'}`,
+    '',
+    'RENDERED NOTE (Subjective and Objective are final):',
+    args.renderedNote,
   ].join('\n')
 
   const res = await fetch('https://api.openai.com/v1/chat/completions', {
@@ -93,7 +120,7 @@ async function completeSoapWithOpenAI(args: {
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: AI_SYSTEM },
-        { role: 'user', content: `${wants}\n\nCHART DATA:\n---\n${args.context}\n---` },
+        { role: 'user', content: context },
       ],
     }),
   })
@@ -114,100 +141,100 @@ async function completeSoapWithOpenAI(args: {
     throw new Error('Invalid JSON from OpenAI')
   }
 
+  const aiWarnings = Array.isArray(parsed.warnings)
+    ? parsed.warnings.map((w) => s(w)).filter((w) => w && !/^none$/i.test(w))
+    : []
+
   return {
     assessment: cleanSoapSection(s(parsed.assessment), 'assessment'),
     plan: cleanSoapSection(s(parsed.plan), 'plan'),
-    subjective: cleanSoapSection(s(parsed.subjective), 'subjective'),
-    objective: cleanSoapSection(s(parsed.objective), 'objective'),
+    aiWarnings,
     model,
   }
 }
 
+/** Pure part of generation: template sections + validation; no I/O. */
+export function renderSoapFromChart(chart: SoapChart): {
+  subjective: string
+  objective: string
+  signature: string
+  chartWarnings: string[]
+} {
+  const subjective = buildSubjectiveSection(chart)
+  const objective = buildObjectiveSection(chart)
+  const signature = buildSignatureLine(chart)
+  return {
+    subjective: subjective.text,
+    objective: objective.text,
+    signature: signature.text,
+    chartWarnings: [...subjective.warnings, ...objective.warnings, ...signature.warnings],
+  }
+}
+
+function chartHasAnyData(chart: SoapChart): boolean {
+  return Boolean(chart.intake) || Boolean(chart.vitals) || Boolean(chart.rosExam && Object.keys(chart.rosExam).length)
+}
+
 /**
  * Generate and persist the SOAP note for an encounter. Loads the chart,
- * builds deterministic Subjective/Objective, asks AI for Assessment/Plan
- * (and S/O only when the chart is empty for them), and inserts the row
- * into ai_soapnotes. Caller must have already authorized the user.
+ * renders the template, asks AI for Assessment/Plan, validates, and inserts
+ * the row into ai_soapnotes. Caller must have already authorized the user.
  */
 export async function generateSoapNoteForEncounter(
   admin: SupabaseClient,
   encounterId: number,
-  opts?: { medicalStyle?: boolean }
+  _opts?: { medicalStyle?: boolean }
 ): Promise<GeneratedSoapNote> {
-  const medicalStyle = Boolean(opts?.medicalStyle)
-  const { data: enc, error: encErr } = await admin
-    .from('encounters')
-    .select('id, patient_id, intake_id, appointment_id')
-    .eq('id', encounterId)
-    .maybeSingle()
-  if (encErr) throw encErr
-  if (!enc) throw new ValidationError('Encounter not found')
-
-  const intakeId = enc.intake_id != null && Number.isFinite(Number(enc.intake_id)) ? Number(enc.intake_id) : null
-  const appointmentId =
-    enc.appointment_id != null && Number.isFinite(Number(enc.appointment_id)) ? Number(enc.appointment_id) : null
-
-  const [intake, vitals, peBundle, patientRes] = await Promise.all([
-    loadIntakeForEncounter(admin, intakeId, appointmentId),
-    loadLatestVitalsForEncounter(admin, encounterId),
-    loadEncounterPhysicalExamination(admin, encounterId).catch(() => null),
-    enc.patient_id != null
-      ? admin.from('patients').select('date_of_birth, gender').eq('id', enc.patient_id).maybeSingle()
-      : Promise.resolve({ data: null }),
-  ])
-
-  const rosExamText = peBundle ? formatRosExamForContext(peBundle.ros_exam) : null
-  const subjective = buildSubjectiveFromIntake(intake)
-  const objective = buildObjectiveFromChart({
-    patient: (patientRes?.data as { date_of_birth?: string | null; gender?: string | null } | null) ?? null,
-    vitals: (vitals as Record<string, unknown> | null) ?? null,
-    physicalExam: (peBundle?.physical_examination as Record<string, unknown> | null) ?? null,
-    rosExamText,
-  })
-
-  if (!subjective && !objective) {
+  const loaded = await loadSoapChart(admin, encounterId)
+  const { chart } = loaded
+  if (!chartHasAnyData(chart)) {
     throw new ValidationError(
       'No intake, vitals, or physical examination data available for this encounter yet.'
     )
   }
 
-  const context = [
-    subjective && `SUBJECTIVE (from intake):\n${subjective}`,
-    objective && `OBJECTIVE (from vitals/exam):\n${objective}`,
-  ]
-    .filter(Boolean)
-    .join('\n\n')
+  const rendered = renderSoapFromChart(chart)
+  const pregnant = chart.patient.sex !== 'male' && chart.pregnancy.pregnant === true
 
   let note: GeneratedSoapNote = {
-    subjective,
-    objective,
+    subjective: rendered.subjective,
+    objective: rendered.objective,
     assessment: '',
     plan: '',
     mode: 'chart_only',
     model: null,
+    blocks: [],
+    warnings: [],
   }
 
+  let aiWarnings: string[] = []
   try {
-    const ai = await completeSoapWithOpenAI({
-      context,
-      needSubjective: !subjective,
-      needObjective: !objective,
-      medicalStyle,
+    const ai = await completeAssessmentPlanWithOpenAI({
+      renderedNote: `SUBJECTIVE\n${rendered.subjective}\n\nOBJECTIVE\n${rendered.objective}\n\n${rendered.signature}`,
+      visitType: chart.visitType,
+      pregnant,
     })
-    // medicalStyle (explicit clinician request) prefers the AI restyle;
-    // otherwise chart-derived text always wins. Empty AI output falls back.
-    note = {
-      subjective: medicalStyle ? ai.subjective || subjective : subjective || ai.subjective,
-      objective: medicalStyle ? ai.objective || objective : objective || ai.objective,
-      assessment: ai.assessment,
-      plan: ai.plan,
-      mode: 'full',
-      model: ai.model,
-    }
+    aiWarnings = ai.aiWarnings
+    note = { ...note, assessment: ai.assessment, plan: ai.plan, mode: 'full', model: ai.model }
   } catch (err) {
     // Chart-derived sections still save; the clinician writes A/P manually.
     console.error('[generate-soap] AI completion unavailable, saving chart-only note:', err)
   }
+
+  const validation = validateSoapNote({
+    chart,
+    note: { subjective: note.subjective, objective: note.objective, assessment: note.assessment, plan: note.plan },
+    providerSigned: loaded.providerSigned,
+  })
+  const seen = new Set(validation.warnings.map((w) => w.message))
+  const extra: SoapCheck[] = []
+  for (const message of [...rendered.chartWarnings, ...aiWarnings]) {
+    if (seen.has(message)) continue
+    seen.add(message)
+    extra.push({ level: 'warn', code: 'chart', message })
+  }
+  note.blocks = validation.blocks
+  note.warnings = [...validation.warnings, ...extra]
 
   const { error: insertErr } = await admin.from('ai_soapnotes').insert({
     encounter_id: encounterId,

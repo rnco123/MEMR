@@ -156,7 +156,7 @@ export function I693SplitView({
   const panStartRef = useRef<{ x: number; y: number; panW: number; panH: number } | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [viewMode, setViewMode] = useState<ViewMode>('contain')
+  const [viewMode, setViewMode] = useState<ViewMode>('fit')
   const [rotations, setRotations] = useState<Record<string, number>>({})
   const [contentSize, setContentSize] = useState<Size>({ w: 0, h: 0 })
   const [viewportSize, setViewportSize] = useState<Size>({ w: 0, h: 0 })
@@ -211,7 +211,9 @@ export function I693SplitView({
   }, [])
 
   useEffect(() => {
-    setViewMode('contain')
+    // Documents open at "Fit" (full pane width) so they are readable in the
+    // split view; "Contain" (whole page visible) stays one zoom step away.
+    setViewMode('fit')
     panStartRef.current = null
     setIsPanning(false)
   }, [activeIndex, item?.key])
@@ -322,7 +324,7 @@ export function I693SplitView({
     }
   }
 
-  const resetZoom = () => setViewMode('contain')
+  const resetZoom = () => setViewMode('fit')
 
   const handleUploadChange = (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? [])

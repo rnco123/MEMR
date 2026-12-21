@@ -22,12 +22,14 @@ type Props = {
   intake: IntakeRecord | null
   canEdit: boolean
   onUpdated: () => void | Promise<void>
+  patientSex?: string | null
+  visitType?: 'i693' | 'general'
 }
 
 const INPUT =
   'w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500 disabled:bg-slate-50 disabled:text-slate-500'
 
-export function EncounterIntakePanel({ encounterId, intake, canEdit, onUpdated }: Props) {
+export function EncounterIntakePanel({ encounterId, intake, canEdit, onUpdated, patientSex, visitType }: Props) {
   const { t } = useT()
   const [isCreating, setIsCreating] = useState(false)
   const [isEditing, setIsEditing] = useState(false)
@@ -155,6 +157,8 @@ export function EncounterIntakePanel({ encounterId, intake, canEdit, onUpdated }
             onChange={setForm}
             fieldPrefix={`encounter-${encounterId}`}
             inputClassName={INPUT}
+            patientSex={patientSex}
+            visitType={visitType}
           />
 
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">

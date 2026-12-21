@@ -120,6 +120,15 @@ export const nurseWalkInIntakeSchema = z.object({
   alcohol_use: z.boolean().optional(),
   drug_use: z.boolean().optional(),
   occupation: z.number().int().positive().optional().nullable(),
+  // Pregnancy (female patients): weeks or LMP is required when pregnant; the
+  // SOAP template carries it into HPI, GYN ROS, Assessment and Plan.
+  pregnant: z.boolean().optional().nullable(),
+  pregnancy_weeks: z.number().int().min(0).max(45).optional().nullable(),
+  lmp: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional()
+    .nullable(),
 })
 
 /** Nurse-created (Direct) patient registration — EMR-only, never syncs to external Supabase.
@@ -227,7 +236,11 @@ export type RoomingPatchInput = z.infer<typeof roomingPatchSchema>
 
 const physicalExamField = z.string().max(4000).optional().nullable()
 
-const systemStatusField = z.enum(['N', 'A', 'NA']).nullable().optional()
+// Legacy letters stay accepted so old rows round-trip; new saves use the words.
+const systemStatusField = z
+  .enum(['N', 'A', 'NA', 'denies', 'positive', 'not_asked', 'normal', 'abnormal', 'not_performed', 'deferred'])
+  .nullable()
+  .optional()
 
 const findingSelectionMap = z.record(z.string(), z.array(z.string().max(200))).optional()
 
@@ -240,6 +253,8 @@ export const rosExamDataSchema = z.object({
     nose: systemStatusField,
     throat: systemStatusField,
     cv_resp: systemStatusField,
+    cv: systemStatusField,
+    resp: systemStatusField,
     gi: systemStatusField,
     gu: systemStatusField,
     gyn: systemStatusField,
@@ -265,10 +280,13 @@ export const rosExamDataSchema = z.object({
     respir: systemStatusField,
     abdomen: systemStatusField,
     gu: systemStatusField,
+    gu_chaperone: z.string().max(200).optional().nullable(),
     rectal: systemStatusField,
+    rectal_chaperone: z.string().max(200).optional().nullable(),
     ms: systemStatusField,
     ms_sites: z.string().max(500).optional().nullable(),
     neuro: systemStatusField,
+    psych: systemStatusField,
   }).optional(),
   ros_findings: findingSelectionMap,
   exam_findings: findingSelectionMap,

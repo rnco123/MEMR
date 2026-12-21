@@ -12,39 +12,65 @@ import {
   type ExamData,
   type RosExamData,
   type SystemStatus,
+  type RosStatus,
+  type ExamStatus,
+  rosRowStatus,
+  examStatusOf,
 } from '@/lib/encounter/physical-examination'
-import { EXAM_ROWS, ROS_ROWS, type ExamRowDef, type RosRowDef } from '@/lib/encounter/physical-examination-rows'
+import { EXAM_ROWS, rosRowsForSex, type ExamRowDef, type RosRowDef } from '@/lib/encounter/physical-examination-rows'
 
 // ── Status toggle button ──────────────────────────────────────────────────────
 
+type StatusWord = RosStatus | ExamStatus
+
+const STATUS_LABEL: Record<StatusWord, string> = {
+  denies: 'Denies',
+  positive: 'Positive',
+  not_asked: 'Not asked',
+  normal: 'Normal',
+  abnormal: 'Abnormal',
+  not_performed: 'Not performed',
+  deferred: 'Deferred',
+}
+
+const STATUS_TONE: Record<StatusWord, string> = {
+  denies: 'bg-emerald-100 text-emerald-800 border-emerald-400 font-bold ring-1 ring-emerald-400',
+  normal: 'bg-emerald-100 text-emerald-800 border-emerald-400 font-bold ring-1 ring-emerald-400',
+  positive: 'bg-red-100 text-red-800 border-red-400 font-bold ring-1 ring-red-400',
+  abnormal: 'bg-red-100 text-red-800 border-red-400 font-bold ring-1 ring-red-400',
+  not_asked: 'bg-slate-200 text-slate-600 border-slate-400 font-bold ring-1 ring-slate-400',
+  not_performed: 'bg-slate-200 text-slate-600 border-slate-400 font-bold ring-1 ring-slate-400',
+  deferred: 'bg-amber-100 text-amber-800 border-amber-400 font-bold ring-1 ring-amber-400',
+}
+
+/** Full-word status toggle; stored values are words, never "N". */
 function StatusBtn({
   value, current, disabled, onChange,
 }: {
-  value: SystemStatus
-  current: SystemStatus
+  value: StatusWord
+  current: StatusWord | null
   disabled: boolean
-  onChange: (v: SystemStatus) => void
+  onChange: (v: StatusWord | null) => void
 }) {
   const active = current === value
-  const colorMap: Record<NonNullable<SystemStatus>, string> = {
-    N:  'bg-emerald-100 text-emerald-800 border-emerald-400 font-bold ring-1 ring-emerald-400',
-    A:  'bg-red-100 text-red-800 border-red-400 font-bold ring-1 ring-red-400',
-    NA: 'bg-slate-200 text-slate-600 border-slate-400 font-bold ring-1 ring-slate-400',
-  }
-  const baseClass = 'w-9 h-8 text-sm rounded border transition-all disabled:opacity-50 disabled:cursor-not-allowed'
-  const activeClass = active ? colorMap[value!] : 'border-slate-200 text-slate-400 hover:border-slate-400 hover:text-slate-600 bg-white'
+  const baseClass = 'h-8 px-2 text-xs rounded border transition-all whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed'
+  const activeClass = active ? STATUS_TONE[value] : 'border-slate-200 text-slate-500 hover:border-slate-400 hover:text-slate-700 bg-white'
 
   return (
     <button
       type="button"
       disabled={disabled}
+      aria-pressed={active}
       onClick={() => onChange(active ? null : value)}
       className={`${baseClass} ${activeClass}`}
     >
-      {value}
+      {STATUS_LABEL[value]}
     </button>
   )
 }
+
+const ROS_CHOICES: RosStatus[] = ['denies', 'positive', 'not_asked']
+const EXAM_CHOICES: ExamStatus[] = ['normal', 'abnormal', 'not_performed', 'deferred']
 
 // ── Props ─────────────────────────────────────────────────────────────────────
 
@@ -52,6 +78,8 @@ type Props = {
   encounterId: number
   encounterStatus: string
   canEdit: boolean
+  /** Patient sex: GYN rows show for female, Male GU for male; both when unknown. */
+  patientSex?: string | null
   onSaved?: () => void
 }
 
@@ -61,8 +89,10 @@ export function EncounterPhysicalExamPanel({
   encounterId,
   encounterStatus,
   canEdit,
+  patientSex,
   onSaved,
 }: Props) {
+  const rosRows = rosRowsForSex(patientSex)
   const { t, language } = useT()
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -129,8 +159,8 @@ export function EncounterPhysicalExamPanel({
   const setRosStatus = (key: keyof RosData, value: SystemStatus) => {
     setRosExam(prev => {
       const ros = { ...prev.ros, [key]: value }
-      const ros_findings =
-        value === 'N' || value === null ? clearFindings(prev.ros_findings, key as string) : prev.ros_findings
+      // Picking anything but "positive" clears the symptom capsules for that row.
+      const ros_findings = value === 'positive' ? prev.ros_findings : clearFindings(prev.ros_findings, key as string)
       return { ...prev, ros, ros_findings }
     })
   }
@@ -138,8 +168,7 @@ export function EncounterPhysicalExamPanel({
   const setExamStatus = (key: keyof ExamData, value: SystemStatus) => {
     setRosExam(prev => {
       const exam = { ...prev.exam, [key]: value }
-      const exam_findings =
-        value === 'N' || value === null ? clearFindings(prev.exam_findings, key as string) : prev.exam_findings
+      const exam_findings = value === 'abnormal' ? prev.exam_findings : clearFindings(prev.exam_findings, key as string)
       return { ...prev, exam, exam_findings }
     })
   }
@@ -161,14 +190,14 @@ export function EncounterPhysicalExamPanel({
 
       if (section === 'ros') {
         const ros = { ...prev.ros }
-        if (anyAbnormal) ros[rowKey as keyof RosData] = 'A' as never
-        else if (ros[rowKey as keyof RosData] === 'A') ros[rowKey as keyof RosData] = null as never
+        if (anyAbnormal) ros[rowKey as keyof RosData] = 'positive' as never
+        else if (rosRowStatus(prev, rowKey as keyof RosData) === 'positive') ros[rowKey as keyof RosData] = null as never
         return { ...prev, ros, ros_findings: nextMap }
       }
 
       const exam = { ...prev.exam }
-      if (anyAbnormal) exam[rowKey as keyof ExamData] = 'A' as never
-      else if (exam[rowKey as keyof ExamData] === 'A') exam[rowKey as keyof ExamData] = null as never
+      if (anyAbnormal) exam[rowKey as keyof ExamData] = 'abnormal' as never
+      else if (examStatusOf(prev.exam?.[rowKey as keyof ExamData]) === 'abnormal') exam[rowKey as keyof ExamData] = null as never
       return { ...prev, exam, exam_findings: nextMap }
     })
   }
@@ -181,20 +210,20 @@ export function EncounterPhysicalExamPanel({
     setRosExam(prev => ({ ...prev, exam: { ...prev.exam, [key]: value || null } }))
   }
 
-  const setAllRos = (value: SystemStatus) => {
+  const setAllRos = (value: RosStatus) => {
     setRosExam(prev => {
       const ros = { ...prev.ros }
-      for (const row of ROS_ROWS) ros[row.key] = value
-      const ros_findings = value === 'N' || value === null ? undefined : prev.ros_findings
+      for (const row of rosRows) ros[row.key] = value
+      const ros_findings = value === 'positive' ? prev.ros_findings : undefined
       return { ...prev, ros, ros_findings }
     })
   }
 
-  const setAllExam = (value: SystemStatus) => {
+  const setAllExam = (value: ExamStatus) => {
     setRosExam(prev => {
       const exam = { ...prev.exam }
       for (const row of EXAM_ROWS) exam[row.key] = value
-      const exam_findings = value === 'N' || value === null ? undefined : prev.exam_findings
+      const exam_findings = value === 'abnormal' ? prev.exam_findings : undefined
       return { ...prev, exam, exam_findings }
     })
   }
@@ -266,23 +295,23 @@ export function EncounterPhysicalExamPanel({
     }
   }
 
-  const renderBulkActions = (onAll: (value: SystemStatus) => void) => (
+  const renderBulkActions = (section: 'ros' | 'exam') => (
     <div className="flex items-center gap-1.5">
       <button
         type="button"
         disabled={locked || saving}
-        onClick={() => onAll('N')}
+        onClick={() => (section === 'ros' ? setAllRos('denies') : setAllExam('normal'))}
         className="px-2.5 py-1 rounded border border-emerald-300 bg-emerald-50 text-emerald-800 text-xs font-semibold hover:bg-emerald-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
       >
-        {t('encounter_modal.pe_all_normal')}
+        {section === 'ros' ? t('encounter_modal.pe_all_denies') : t('encounter_modal.pe_all_normal')}
       </button>
       <button
         type="button"
         disabled={locked || saving}
-        onClick={() => onAll('A')}
-        className="px-2.5 py-1 rounded border border-red-300 bg-red-50 text-red-800 text-xs font-semibold hover:bg-red-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+        onClick={() => (section === 'ros' ? setAllRos('not_asked') : setAllExam('not_performed'))}
+        className="px-2.5 py-1 rounded border border-slate-300 bg-slate-50 text-slate-700 text-xs font-semibold hover:bg-slate-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
       >
-        {t('encounter_modal.pe_all_abnormal')}
+        {section === 'ros' ? t('encounter_modal.pe_all_not_asked') : t('encounter_modal.pe_all_not_performed')}
       </button>
     </div>
   )
@@ -323,18 +352,19 @@ export function EncounterPhysicalExamPanel({
   }
 
   const renderRosRow = (row: RosRowDef) => {
-    const status = (rosExam.ros?.[row.key] ?? null) as SystemStatus
+    const status = rosRowStatus(rosExam, row.key)
     return (
       <tr key={row.key} className="border-b border-slate-100 last:border-0">
-        <td className="py-2 pr-3 text-sm font-semibold text-slate-800 whitespace-nowrap w-[100px] align-top">{row.label}</td>
-        <td className="py-2 pr-1.5 w-10 text-center align-top">
-          <StatusBtn value="N" current={status} disabled={locked || saving} onChange={v => setRosStatus(row.key, v)} />
-        </td>
-        <td className="py-2 pr-2 w-10 text-center align-top">
-          <StatusBtn value="A" current={status} disabled={locked || saving} onChange={v => setRosStatus(row.key, v)} />
+        <td className="py-2 pr-3 text-sm font-semibold text-slate-800 whitespace-nowrap w-[120px] align-top">{row.label}</td>
+        <td className="py-2 pr-2 align-top">
+          <div className="flex flex-wrap gap-1">
+            {ROS_CHOICES.map(choice => (
+              <StatusBtn key={choice} value={choice} current={status} disabled={locked || saving} onChange={v => setRosStatus(row.key, v)} />
+            ))}
+          </div>
         </td>
         <td className="py-2">
-          {renderFindingsCapsules('ros', row.key, row.findings)}
+          {status === 'positive' ? renderFindingsCapsules('ros', row.key, row.findings) : null}
           {row.extras?.map(ex => (
             <input
               key={String(ex.key)}
@@ -352,18 +382,33 @@ export function EncounterPhysicalExamPanel({
   }
 
   const renderExamRow = (row: ExamRowDef) => {
-    const status = (rosExam.exam?.[row.key] ?? null) as SystemStatus
+    const status = examStatusOf(rosExam.exam?.[row.key])
+    const needsChaperone = Boolean(row.chaperoneKey) && (status === 'normal' || status === 'abnormal')
+    const chaperone = row.chaperoneKey ? ((rosExam.exam?.[row.chaperoneKey] as string | null | undefined) ?? '') : ''
     return (
       <tr key={row.key} className="border-b border-slate-100 last:border-0">
-        <td className="py-2 pr-3 text-sm font-semibold text-slate-800 whitespace-nowrap w-[100px] align-top">{row.label}</td>
-        <td className="py-2 pr-1.5 w-10 text-center align-top">
-          <StatusBtn value="N" current={status} disabled={locked || saving} onChange={v => setExamStatus(row.key, v)} />
-        </td>
-        <td className="py-2 pr-2 w-10 text-center align-top">
-          <StatusBtn value="A" current={status} disabled={locked || saving} onChange={v => setExamStatus(row.key, v)} />
+        <td className="py-2 pr-3 text-sm font-semibold text-slate-800 whitespace-nowrap w-[120px] align-top">{row.label}</td>
+        <td className="py-2 pr-2 align-top">
+          <div className="flex flex-wrap gap-1">
+            {EXAM_CHOICES.map(choice => (
+              <StatusBtn key={choice} value={choice} current={status} disabled={locked || saving} onChange={v => setExamStatus(row.key, v)} />
+            ))}
+          </div>
         </td>
         <td className="py-2">
-          {renderFindingsCapsules('exam', row.key, row.findings)}
+          {status === 'abnormal' ? renderFindingsCapsules('exam', row.key, row.findings) : null}
+          {row.chaperoneKey && needsChaperone ? (
+            <input
+              type="text"
+              placeholder={t('encounter_modal.pe_chaperone_ph')}
+              disabled={locked || saving}
+              value={chaperone}
+              onChange={e => setExamText(row.chaperoneKey as keyof ExamData, e.target.value)}
+              className={`mt-1.5 w-full text-sm bg-white border rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-[#2E6EF3] disabled:opacity-50 ${
+                chaperone.trim() ? 'border-slate-200' : 'border-amber-400'
+              }`}
+            />
+          ) : null}
           {row.extras?.map(ex => (
             <input
               key={String(ex.key)}
@@ -443,19 +488,14 @@ export function EncounterPhysicalExamPanel({
               <div className="bg-slate-50 px-4 py-2.5 border-b border-slate-200">
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <span className="text-sm font-bold text-slate-800 uppercase tracking-wide">ROS</span>
-                  {!locked && renderBulkActions(setAllRos)}
+                  {!locked && renderBulkActions('ros')}
                 </div>
-                <div className="flex items-center">
-                  <span className="text-sm font-bold text-slate-700 uppercase tracking-wide flex-1" aria-hidden />
-                  <span className="w-10 text-center text-xs font-semibold text-slate-500">N</span>
-                  <span className="w-10 text-center text-xs font-semibold text-slate-500 mr-2">A</span>
-                  <span className="text-xs font-semibold text-slate-500 flex-1">Findings</span>
-                </div>
+                <p className="text-xs text-slate-500">{t('encounter_modal.pe_ros_hint')}</p>
               </div>
               <div className="px-4 py-1">
                 <table className="w-full">
                   <tbody>
-                    {ROS_ROWS.map(row => renderRosRow(row))}
+                    {rosRows.map(row => renderRosRow(row))}
                   </tbody>
                 </table>
               </div>
@@ -466,14 +506,9 @@ export function EncounterPhysicalExamPanel({
               <div className="bg-slate-50 px-4 py-2.5 border-b border-slate-200">
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <span className="text-sm font-bold text-slate-800 uppercase tracking-wide">EXAM</span>
-                  {!locked && renderBulkActions(setAllExam)}
+                  {!locked && renderBulkActions('exam')}
                 </div>
-                <div className="flex items-center">
-                  <span className="text-sm font-bold text-slate-700 uppercase tracking-wide flex-1" aria-hidden />
-                  <span className="w-10 text-center text-xs font-semibold text-slate-500">N</span>
-                  <span className="w-10 text-center text-xs font-semibold text-slate-500 mr-2">A</span>
-                  <span className="text-xs font-semibold text-slate-500 flex-1">Findings</span>
-                </div>
+                <p className="text-xs text-slate-500">{t('encounter_modal.pe_exam_hint')}</p>
               </div>
               <div className="px-4 py-1">
                 <table className="w-full">

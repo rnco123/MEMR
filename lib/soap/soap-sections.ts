@@ -1,11 +1,59 @@
 import { occupationNameById } from '@/lib/intake/occupations'
+import {
+  EXAM_NOTE_ROWS,
+  ROS_NOTE_ROWS,
+  examChaperone,
+  examStatusOf,
+  formatFindingLabels,
+  rosRowFindings,
+  rosRowStatus,
+  type RosExamData,
+} from '@/lib/encounter/physical-examination'
+import {
+  EXAM_NORMAL_ABDOMEN_PREGNANT,
+  EXAM_NORMAL_PHRASES,
+  I693_CHIEF_COMPLAINT,
+  LAB_RESULT_WORDS,
+  MISSING,
+  ROS_DENIES_SYMPTOMS,
+} from '@/lib/soap/soap-phrases'
 
 /**
- * Deterministic SOAP section builders — pure functions over chart data, no
- * AI and no framework imports (kept separate from generate-soap.ts so they
- * are unit-testable). Subjective mirrors the patient-reported intake form;
- * Objective mirrors measured vitals + the clinician's physical exam.
+ * Deterministic SOAP sections — pure functions over chart data, no AI and no
+ * framework imports (unit-tested). They render the AI SOAP Note Template
+ * (Oct 2026): every field sits in its section by source, in a fixed order,
+ * with full words. Patient-reported data (CC, HPI, ROS, history) is
+ * Subjective; measured or observed data (vitals, exam, labs) is Objective.
+ * Nothing is ever invented: an empty field prints "[MISSING]" and is listed
+ * in the warnings the caller shows.
  */
+
+export type SoapSex = 'female' | 'male' | null
+export type SoapVisitType = 'i693' | 'general'
+
+export type SoapPregnancy = {
+  pregnant: boolean | null
+  weeks: number | null
+  /** YYYY-MM-DD */
+  lmp: string | null
+}
+
+export type SoapLabs = Partial<Record<'igra' | 'syphilis' | 'gonorrhea' | 'chest_xray', string | null>>
+
+export type SoapChart = {
+  visitType: SoapVisitType
+  patient: { age: number | null; sex: SoapSex }
+  pregnancy: SoapPregnancy
+  intake: Record<string, unknown> | null
+  vitals: Record<string, unknown> | null
+  rosExam: RosExamData | null
+  /** I-693 lab panel; null for other visits. */
+  labs: SoapLabs | null
+  collectedBy: string | null
+  provider: string | null
+}
+
+export type SoapSectionResult = { text: string; warnings: string[] }
 
 const s = (v: unknown) => (v == null ? '' : String(v).trim())
 
@@ -54,26 +102,18 @@ const arr = formatIntakeListValue
 export function tidyFreeText(v: unknown): string {
   let text = s(v).replace(/\s+/g, ' ')
   if (!text) return ''
-  // SHOUTED text reads badly in a note; leave acronyms (short tokens) alone.
   if (text.length > 3 && text === text.toUpperCase() && /[A-Z]{4,}/.test(text)) {
     text = text.toLowerCase()
   }
-  // Drop trailing sentence punctuation — the builder adds its own period.
   text = text.replace(/[.,;:\s]+$/, '')
   return text
 }
 
-/** tidyFreeText + capitalized first letter, for text that starts a sentence. */
 const sentence = (v: unknown) => {
   const text = tidyFreeText(v)
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : ''
 }
 
-/**
- * tidyFreeText for mid-sentence continuations ("Patient reports …"):
- * lowercases a leading capital, but only when the next char is lowercase so
- * acronyms (SOB, COVID…) and "I …" statements survive.
- */
 const midSentence = (v: unknown) => {
   const text = tidyFreeText(v)
   if (/^[A-Z][a-z]/.test(text) && !/^(I|I['’]m|I['’]ve)\b/.test(text)) {
@@ -82,112 +122,298 @@ const midSentence = (v: unknown) => {
   return text
 }
 
-/** Patient-reported story from the intake form → Subjective. */
-export function buildSubjectiveFromIntake(intake: Record<string, unknown> | null): string {
-  if (!intake) return ''
+/** "yes"/"no" (plain or JSON list) → boolean; null when not answered. */
+function yesNo(v: unknown): boolean | null {
+  const text = arr(v).toLowerCase()
+  if (!text) return null
+  if (text.includes('yes')) return true
+  if (text.includes('no')) return false
+  return null
+}
+
+/** Age in whole years from a YYYY-MM-DD date of birth; null when unusable. */
+export function ageFromDateOfBirth(dob: unknown, now: Date = new Date()): number | null {
+  const text = s(dob)
+  if (!text) return null
+  const birth = new Date(text.includes('T') ? text : `${text.slice(0, 10)}T12:00:00`)
+  if (Number.isNaN(birth.getTime())) return null
+  const age = Math.floor((now.getTime() - birth.getTime()) / (365.25 * 24 * 3600 * 1000))
+  return Number.isFinite(age) && age >= 0 && age < 130 ? age : null
+}
+
+export function soapSexOf(gender: unknown): SoapSex {
+  const g = s(gender).toLowerCase()
+  if (g === 'female' || g === 'f') return 'female'
+  if (g === 'male' || g === 'm') return 'male'
+  return null
+}
+
+/** ROS rows that apply to this patient's sex (both when unknown). */
+export function rosRowsForChart(sex: SoapSex) {
+  return ROS_NOTE_ROWS.filter((row) => !row.sex || !sex || row.sex === sex)
+}
+
+/** "Pregnant, 12 weeks" / "Pregnant, LMP 2026-10-01" / "Pregnant, [MISSING] weeks". */
+function pregnancyPhrase(p: SoapPregnancy): { text: string; missing: boolean } {
+  if (p.weeks != null) return { text: `Pregnant, ${p.weeks} weeks`, missing: false }
+  if (p.lmp) return { text: `Pregnant, LMP ${p.lmp}`, missing: false }
+  return { text: `Pregnant, ${MISSING} weeks`, missing: true }
+}
+
+export const WARN = {
+  pregnancyWeeks: 'Pregnancy weeks / LMP missing',
+  medications: 'Medications missing',
+  occupation: 'Occupation missing',
+  provider: 'Provider signature missing',
+  chestXray: 'Chest X-ray choice missing (deferred or shielded)',
+  cc: 'Chief complaint missing',
+  hpi: 'HPI missing',
+  pmh: 'Past medical history missing',
+  psh: 'Surgical history missing',
+  allergies: 'Allergies missing',
+  social: 'Social history missing',
+} as const
+
+/** Patient-reported story → Subjective, in template order. */
+export function buildSubjectiveSection(chart: SoapChart): SoapSectionResult {
+  const warnings: string[] = []
+  const intake = chart.intake ?? {}
+  const isI693 = chart.visitType === 'i693'
   const lines: string[] = []
 
-  const cc = sentence(intake.chief_complaint)
+  // CC
+  const cc = isI693 ? I693_CHIEF_COMPLAINT : sentence(intake.chief_complaint)
+  if (!cc) warnings.push(WARN.cc)
+  lines.push(`CC: ${cc || MISSING}`)
+
+  // HPI
+  const who = [chart.patient.age != null ? `${chart.patient.age}-year-old` : null, chart.patient.sex]
+    .filter(Boolean)
+    .join(' ')
+  const reason = isI693 ? 'USCIS I-693 immigration medical exam' : midSentence(intake.chief_complaint)
+  const hpiParts: string[] = []
+  if (reason) hpiParts.push(`${who ? `${who} presents` : 'Presents'} for ${reason}.`)
+  else if (who) hpiParts.push(`${who} presents.`)
+  const pregnant = chart.patient.sex !== 'male' && chart.pregnancy.pregnant === true
+  if (pregnant) {
+    const p = pregnancyPhrase(chart.pregnancy)
+    hpiParts.push(`Currently ${p.text.charAt(0).toLowerCase()}${p.text.slice(1)}.`)
+    if (p.missing) warnings.push(WARN.pregnancyWeeks)
+  }
   const symptoms = midSentence(intake.symptoms_description)
-  const location = tidyFreeText(intake.location)
-  const onset = tidyFreeText(intake.onset)
-  const relieving = tidyFreeText(arr(intake.relieving_factors))
+  if (symptoms) {
+    const detail: string[] = [`Reports ${symptoms}`]
+    const location = tidyFreeText(intake.location)
+    const onset = tidyFreeText(intake.onset)
+    if (location) detail.push(`location: ${location}`)
+    if (onset) detail.push(`since ${onset}`)
+    // Severity prints only for a symptom visit, never for a screening or I-693.
+    if (!isI693 && intake.severity != null && s(intake.severity)) detail.push(`severity ${s(intake.severity)}/10`)
+    hpiParts.push(`${detail.join('; ')}.`)
+    const relieving = tidyFreeText(arr(intake.relieving_factors))
+    if (relieving) hpiParts.push(`Relieved by ${relieving}.`)
+  } else if (reason) {
+    hpiParts.push('No acute complaints.')
+  }
+  const hpi = hpiParts.join(' ')
+  if (!hpi) warnings.push(WARN.hpi)
+  lines.push(`HPI: ${hpi || MISSING}`)
 
-  if (cc) lines.push(`Chief complaint: ${cc}.`)
-  if (symptoms) lines.push(`Patient reports ${symptoms}.`)
-  if (location) lines.push(`Location: ${location}.`)
-  if (onset) lines.push(`Onset: ${onset}.`)
-  if (intake.severity != null && s(intake.severity)) lines.push(`Severity: ${s(intake.severity)}/10.`)
-  if (relieving) lines.push(`Relieving factors: ${relieving}.`)
-
-  if (arr(intake.medical_conditions)) lines.push(`Past medical history: ${arr(intake.medical_conditions)}.`)
-  if (s(intake.cancer_type)) lines.push(`Cancer history: ${s(intake.cancer_type)}.`)
-  if (arr(intake.surgeries)) lines.push(`Surgical history: ${arr(intake.surgeries)}.`)
-  if (arr(intake.allergies)) lines.push(`Allergies: ${arr(intake.allergies)}.`)
-  if (arr(intake.current_medications)) lines.push(`Current medications: ${arr(intake.current_medications)}.`)
-
-  const social: string[] = []
-  if (intake.tobacco_use != null) social.push(`tobacco ${intake.tobacco_use ? 'yes' : 'no'}`)
-  if (intake.alcohol_use != null) social.push(`alcohol ${intake.alcohol_use ? 'yes' : 'no'}`)
-  if (intake.drug_use != null) social.push(`recreational drugs ${intake.drug_use ? 'yes' : 'no'}`)
-  if (social.length) lines.push(`Social history: ${social.join(', ')}.`)
-
-  const fh: string[] = []
-  if (intake.fh_diabetes) fh.push('diabetes')
-  if (intake.fh_hypertension) fh.push('hypertension')
-  if (intake.fh_cancer) fh.push('cancer')
-  if (intake.fh_heart_disease) fh.push('heart disease')
-  if (fh.length) lines.push(`Family history: ${fh.join(', ')}.`)
-
-  if (intake.occupation != null && s(intake.occupation)) {
-    const name = occupationNameById(Number(intake.occupation))
-    lines.push(`Occupation: ${name ?? s(intake.occupation)}.`)
+  // ROS
+  lines.push('')
+  lines.push('ROS:')
+  for (const row of rosRowsForChart(chart.patient.sex)) {
+    const status = rosRowStatus(chart.rosExam, row.key)
+    let value: string
+    if (status === 'denies') value = `Denies ${ROS_DENIES_SYMPTOMS[row.key as string] ?? 'symptoms'}`
+    else if (status === 'positive') {
+      const detail = formatFindingLabels(rosRowFindings(chart.rosExam, row.key))
+      value = detail ? `Positive: ${detail}` : 'Positive'
+    } else if (status === 'not_asked') value = 'Not asked'
+    else {
+      value = MISSING
+      warnings.push(`ROS ${row.label} not documented`)
+    }
+    if (row.key === 'gyn' && pregnant) {
+      const p = pregnancyPhrase(chart.pregnancy)
+      value = `${p.text}. ${value}`
+    }
+    if (row.key === 'gyn' && chart.rosExam?.ros?.gyn_lmp && !pregnant) {
+      value = `${value}. LMP ${s(chart.rosExam.ros.gyn_lmp)}`
+    }
+    lines.push(`${row.label}: ${value}`)
   }
 
-  return lines.join('\n')
+  // History
+  lines.push('')
+  const pmh = arr(intake.medical_conditions)
+  if (!pmh) warnings.push(WARN.pmh)
+  lines.push(`PMH: ${pmh || MISSING}`)
+  const cancer = s(intake.cancer_type)
+  if (cancer) lines.push(`Cancer history: ${cancer}`)
+
+  const psh = yesNo(intake.surgeries)
+  if (psh == null) warnings.push(WARN.psh)
+  lines.push(`PSH: ${psh == null ? MISSING : psh ? 'Yes (see chart)' : 'None'}`)
+
+  const meds = arr(intake.current_medications)
+  if (!meds) warnings.push(WARN.medications)
+  lines.push(`Medications: ${meds || MISSING}`)
+
+  const allergiesRaw = arr(intake.allergies)
+  const allergiesYesNo = yesNo(intake.allergies)
+  let allergies: string
+  if (allergiesYesNo === false) allergies = 'NKDA'
+  else if (allergiesYesNo === true) allergies = 'Yes (see chart)'
+  else allergies = allergiesRaw
+  if (!allergies) warnings.push(WARN.allergies)
+  lines.push(`Allergies: ${allergies || MISSING}`)
+
+  const tobacco = intake.tobacco_use
+  const alcohol = intake.alcohol_use
+  const drugs = intake.drug_use
+  if (tobacco == null && alcohol == null && drugs == null) {
+    warnings.push(WARN.social)
+    lines.push(`Social: ${MISSING}`)
+  } else if (!tobacco && !alcohol && !drugs) {
+    lines.push('Social: Denies tobacco, alcohol, recreational drugs')
+  } else {
+    lines.push(
+      `Social: Tobacco ${tobacco ? 'yes' : 'no'}, alcohol ${alcohol ? 'yes' : 'no'}, recreational drugs ${drugs ? 'yes' : 'no'}`
+    )
+  }
+
+  let occupation = ''
+  if (intake.occupation != null && s(intake.occupation)) {
+    occupation = occupationNameById(Number(intake.occupation)) ?? s(intake.occupation)
+  }
+  if (!occupation) warnings.push(WARN.occupation)
+  lines.push(`Occupation: ${occupation || MISSING}`)
+
+  const fh: string[] = []
+  if (intake.fh_diabetes) fh.push('Diabetes')
+  if (intake.fh_hypertension) fh.push('Hypertension')
+  if (intake.fh_cancer) fh.push('Cancer')
+  if (intake.fh_heart_disease) fh.push('Heart disease')
+  // The intake records family history as checkboxes, so "none ticked" means none reported.
+  lines.push(`Family history: ${fh.length ? fh.join(', ') : 'None reported'}`)
+
+  return { text: lines.join('\n'), warnings }
 }
 
 type VitalsLike = Record<string, unknown> | null
 
-function formatVitalsLine(v: VitalsLike): string {
-  if (!v) return ''
-  const parts: string[] = []
-  if (v.bp_systolic != null && v.bp_diastolic != null) parts.push(`BP ${v.bp_systolic}/${v.bp_diastolic} mmHg`)
-  if (v.heart_rate != null) parts.push(`HR ${v.heart_rate} bpm`)
-  if (v.respiratory_rate != null) parts.push(`RR ${v.respiratory_rate}/min`)
-  if (v.temperature != null) parts.push(`Temp ${v.temperature}°${s(v.temperature_unit) || 'F'}`)
-  if (v.spo2 != null) parts.push(`SpO2 ${v.spo2}%`)
-  if (v.height != null && s(v.height)) parts.push(`Height ${s(v.height)}`)
-  if (v.weight != null && s(v.weight)) parts.push(`Weight ${s(v.weight)}`)
-  if (v.bmi != null) parts.push(`BMI ${Number(v.bmi).toFixed(1)}`)
-  if (s(v.notes)) parts.push(`Notes: ${s(v.notes)}`)
-  return parts.length ? `Vitals: ${parts.join('; ')}.` : ''
+function num(v: unknown): number | null {
+  if (v == null || v === '') return null
+  const n = Number(v)
+  return Number.isFinite(n) ? n : null
 }
 
-const PE_SYSTEM_LABELS: Array<[key: string, label: string]> = [
-  ['general_appearance', 'General appearance'],
-  ['eyes_ears_nose_throat', 'HEENT'],
-  ['cardiovascular', 'Cardiovascular'],
-  ['pulmonary', 'Pulmonary'],
-  ['abdomen', 'Abdomen'],
-  ['musculoskeletal', 'Musculoskeletal'],
-  ['neurologic', 'Neurologic'],
-  ['psychiatric', 'Psychiatric'],
-  ['skin', 'Skin'],
-  ['lymphatic', 'Lymphatic'],
-  ['remarks', 'Remarks'],
-]
+/** Vitals line with units; a missing measurement prints [MISSING]. */
+export function formatVitalsLine(v: VitalsLike, warnings: string[]): string {
+  const sys = num(v?.bp_systolic)
+  const dia = num(v?.bp_diastolic)
+  const parts: string[] = []
+  const missing = (label: string) => {
+    warnings.push(`${label} missing`)
+    return MISSING
+  }
+  parts.push(`BP ${sys != null && dia != null ? `${sys}/${dia}` : missing('BP')} mmHg`)
+  const hr = num(v?.heart_rate)
+  parts.push(`HR ${hr ?? missing('HR')} bpm`)
+  const rr = num(v?.respiratory_rate)
+  parts.push(`RR ${rr ?? missing('RR')}/min`)
+  const temp = num(v?.temperature)
+  parts.push(`Temp ${temp ?? missing('Temp')} ${s(v?.temperature_unit) || 'F'}`)
+  const spo2 = num(v?.spo2)
+  parts.push(`SpO2 ${spo2 ?? missing('SpO2')}%`)
+  const height = num(v?.height)
+  parts.push(`Height ${height ?? missing('Height')} ${s(v?.height_unit) || 'in'}`)
+  const weight = num(v?.weight)
+  parts.push(`Weight ${weight ?? missing('Weight')} ${s(v?.weight_unit) || 'lb'}`)
+  const bmi = num(v?.bmi)
+  parts.push(`BMI ${bmi != null ? bmi.toFixed(1) : missing('BMI')}`)
+  return `Vitals: ${parts.join(' | ')}`
+}
 
-/** Measured vitals + clinician exam findings → Objective. */
-export function buildObjectiveFromChart(args: {
-  patient?: { date_of_birth?: string | null; gender?: string | null } | null
-  vitals: VitalsLike
-  physicalExam: Record<string, unknown> | null
-  rosExamText?: string | null
-}): string {
+/** Measured vitals + provider exam + labs → Objective, in template order. */
+export function buildObjectiveSection(chart: SoapChart): SoapSectionResult {
+  const warnings: string[] = []
   const lines: string[] = []
+  const pregnant = chart.patient.sex !== 'male' && chart.pregnancy.pregnant === true
 
-  const demo: string[] = []
-  const dob = s(args.patient?.date_of_birth)
-  if (dob) {
-    const age = Math.floor((Date.now() - new Date(dob).getTime()) / (365.25 * 24 * 3600 * 1000))
-    if (Number.isFinite(age) && age >= 0 && age < 130) demo.push(`${age}-year-old`)
+  lines.push(formatVitalsLine(chart.vitals, warnings))
+  if (s(chart.vitals?.notes)) lines.push(`Vitals notes: ${s(chart.vitals?.notes)}`)
+
+  lines.push('')
+  lines.push('Physical Exam:')
+  for (const row of EXAM_NOTE_ROWS) {
+    const status = examStatusOf(chart.rosExam?.exam?.[row.key])
+    let value: string
+    if (status === 'normal') {
+      value =
+        row.key === 'abdomen' && pregnant
+          ? EXAM_NORMAL_ABDOMEN_PREGNANT
+          : (EXAM_NORMAL_PHRASES[row.key as string] ?? 'Normal')
+    } else if (status === 'abnormal') {
+      const detail = formatFindingLabels(chart.rosExam?.exam_findings?.[row.key as string])
+      value = detail ? detail : 'Abnormal'
+    } else if (status === 'not_performed') value = 'Not performed'
+    else if (status === 'deferred') value = 'Deferred'
+    else {
+      value = MISSING
+      warnings.push(
+        row.sensitive
+          ? `${row.label} exam not documented (select Not performed, or Normal/Abnormal with chaperone)`
+          : `${row.label} exam not documented`
+      )
+    }
+    if (row.sensitive && (status === 'normal' || status === 'abnormal')) {
+      const chaperone = examChaperone(chart.rosExam, row.key)
+      if (chaperone) value = `${value}, chaperone: ${chaperone}`
+      else warnings.push(`${row.label} exam ${status} without a chaperone name`)
+    }
+    if (row.key === 'ms' && s(chart.rosExam?.exam?.ms_sites)) value = `${value} (${s(chart.rosExam?.exam?.ms_sites)})`
+    lines.push(`${row.label}: ${value}`)
   }
-  if (s(args.patient?.gender)) demo.push(s(args.patient?.gender).toLowerCase())
-  if (demo.length) lines.push(`Patient: ${demo.join(' ')}.`)
+  if (s(chart.rosExam?.remarks)) lines.push(`Exam remarks: ${s(chart.rosExam?.remarks)}`)
 
-  const vitalsLine = formatVitalsLine(args.vitals)
-  if (vitalsLine) lines.push(vitalsLine)
-
-  const pe = args.physicalExam
-  if (pe) {
-    const findings = PE_SYSTEM_LABELS.map(([key, label]) => (s(pe[key]) ? `${label}: ${s(pe[key])}` : ''))
-      .filter(Boolean)
-      .join('\n')
-    if (findings) lines.push(`Physical examination:\n${findings}`)
+  if (chart.visitType === 'i693') {
+    lines.push('')
+    lines.push('Labs/Imaging:')
+    const labs = chart.labs ?? {}
+    const labLine = (label: string, raw: string | null | undefined) => {
+      const value = s(raw)
+      if (!value) {
+        warnings.push(`${label} result missing`)
+        return `${label}: ${MISSING}`
+      }
+      return `${label}: ${LAB_RESULT_WORDS[value.toLowerCase()] ?? value}`
+    }
+    lines.push(labLine('IGRA', labs.igra))
+    lines.push(labLine('Syphilis', labs.syphilis))
+    lines.push(labLine('Gonorrhea', labs.gonorrhea))
+    const cxr = s(labs.chest_xray)
+    if (pregnant) {
+      const ok = /deferred|shield/i.test(cxr)
+      if (!ok) warnings.push(WARN.chestXray)
+      lines.push(`Chest X-ray: ${ok ? cxr : MISSING}`)
+    } else {
+      lines.push(labLine('Chest X-ray', cxr))
+    }
   }
 
-  if (s(args.rosExamText)) lines.push(s(args.rosExamText))
+  return { text: lines.join('\n'), warnings }
+}
 
-  return lines.join('\n')
+/** "Collected by: … Provider: …" footer; the provider is [MISSING] until signed. */
+export function buildSignatureLine(chart: SoapChart): SoapSectionResult {
+  const warnings: string[] = []
+  const collected = s(chart.collectedBy) || MISSING
+  const provider = s(chart.provider)
+  if (!provider) warnings.push(WARN.provider)
+  return {
+    text: `Collected by: ${collected}    Provider: ${provider || `${MISSING}, signature pending`}`,
+    warnings,
+  }
 }

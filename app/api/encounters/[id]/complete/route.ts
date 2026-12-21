@@ -15,6 +15,7 @@ import { auditPhi } from '@/lib/audit-phi'
 import { isImmigrationEncounterForI693 } from '@/lib/i693/immigration-eligibility'
 import { isI693ApiRole } from '@/lib/immigration/api-auth'
 import { syncImmigrationCase } from '@/lib/immigration/case-sync'
+import { assertSoapSignable, SoapBlockedError } from '@/lib/soap/soap-sign-gate'
 
 export const dynamic = 'force-dynamic'
 
@@ -63,6 +64,32 @@ export async function POST(request: Request, { params }: { params: { id: string 
       await assertEncounterAccess(admin, user.id, encounterId, ENCOUNTER_WRITE_ACCESS)
     }
 
+    // SOAP template Block checks: the signed provider note (or, failing that,
+    // the latest AI draft) must pass before the encounter can be completed.
+    const [{ data: doctorSoap }, { data: aiRows }] = await Promise.all([
+      admin
+        .from('doctor_soapnotes')
+        .select('subjective_text, objective_text, assessment_text, plan_text')
+        .eq('encounter_id', encounterId)
+        .maybeSingle(),
+      admin
+        .from('ai_soapnotes')
+        .select('subjective_text, objective_text, assessment_text, plan_text')
+        .eq('encounter_id', encounterId)
+        .order('created_at', { ascending: false })
+        .limit(1),
+    ])
+    const noteRow = (doctorSoap ?? aiRows?.[0] ?? null) as Record<string, string | null> | null
+    await assertSoapSignable(admin, encounterId, {
+      note: {
+        subjective: noteRow?.subjective_text ?? '',
+        objective: noteRow?.objective_text ?? '',
+        assessment: noteRow?.assessment_text ?? '',
+        plan: noteRow?.plan_text ?? '',
+      },
+      providerSigned: Boolean(doctorSoap),
+    })
+
     const result = await completeEncounter(admin, { encounterId, userId: user.id })
 
     if (isI693) {
@@ -84,6 +111,9 @@ export async function POST(request: Request, { params }: { params: { id: string 
 
     return NextResponse.json({ success: true, ...result })
   } catch (e) {
+    if (e instanceof SoapBlockedError) {
+      return NextResponse.json({ error: e.message, code: e.code, blocks: e.blocks }, { status: e.statusCode })
+    }
     return handleApiError(e)
   }
 }
