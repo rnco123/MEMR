@@ -16,7 +16,7 @@ const FORM_SCHEMA = `{
   "drug_abuse": { "class_a","class_b","in_remission","remarks" },
   "other_conditions": { "conditions","remarks" },
   "vaccinations": [{ "vaccine_name","date_given","waiver_reason","not_medically_appropriate":boolean }],
-  "civil_surgeon": { "surgeon_name","practice_name","street","city","state","zip","phone","email","medical_license","emedical_id","date_signed","vaccinations_complete":true|false|null,"vaccination_remarks","summary_remarks" }
+  "civil_surgeon": { "surgeon_name","practice_name","street","city","state","zip","phone","email","medical_license","emedical_id","date_signed","summary_remarks" }
 }`
 
 const SYSTEM_PROMPT = `You are a U.S. immigration civil surgeon documentation assistant completing USCIS Form I-693 (Report of Medical Examination and Vaccination Record).
@@ -44,6 +44,7 @@ Rules:
 - Part 8–11: TB, syphilis, gonorrhea, mental disorders, drug abuse — use chart documentation; if not documented use "Not documented in chart" or "".
 - Part 13 vaccinations: only vaccines explicitly mentioned in intake or notes; else [].
 - civil_surgeon.summary_remarks: 2–4 sentence exam summary from SOAP.
+- Part 10 Results and Remarks (civil_surgeon.vaccinations_complete, civil_surgeon.vaccination_remarks): never fill these. The civil surgeon decides them after reviewing the vaccination record; leave them out of the JSON.
 - civil_surgeon.date_signed: today's date (YYYY-MM-DD) only if exam appears complete; else "".
 - interpreter.used_interpreter / preparer.prepared_by_other: null unless chart mentions them.
 - Do NOT use a legacy "medical_examination" key.
@@ -136,7 +137,27 @@ export async function fillI693WithOpenAI(
     throw new I693AiFillError('The AI returned an unreadable answer. Try AI chart again.', 502, 'AI_UPSTREAM_ERROR')
   }
 
-  return { form: applyPassportToPart5Identification(mergeAcceptedI693AiDraft(existingForm, mergeI693Form(parsed))), model }
+  return { form: applyPassportToPart5Identification(mergeAcceptedI693AiDraft(existingForm, mergeI693Form(withoutPart10Results(parsed)))), model }
+}
+
+/**
+ * Part 10 "Results" (vaccinations_complete) and its Remarks are the civil
+ * surgeon's call after reviewing the vaccination record, so an AI run never
+ * sets them: the draft's values are blanked (a `false` would otherwise count as
+ * an answer) and the merge then keeps whatever the form already holds, which is
+ * blank on a fresh form. The legacy medical_examination copies go too, or
+ * mergeI693Form would read them back in.
+ */
+export function withoutPart10Results(draft: Partial<I693FormData>): Partial<I693FormData> {
+  const next: Partial<I693FormData> = { ...draft }
+  if (next.civil_surgeon) {
+    next.civil_surgeon = { ...next.civil_surgeon, vaccinations_complete: null, vaccination_remarks: '' }
+  }
+  if (next.medical_examination) {
+    const { vaccinations_complete: _complete, vaccination_remarks: _remarks, ...rest } = next.medical_examination
+    next.medical_examination = rest
+  }
+  return next
 }
 
 // ── Address parser ────────────────────────────────────────────────────────────
