@@ -1,4 +1,4 @@
-import { prefillFromPatient, normalizeI693FormAddress, DEFAULT_US_APPLICANT_COUNTRY, withoutPart10Results } from '@/lib/i693/ai-fill'
+import { prefillFromPatient, normalizeI693FormAddress, DEFAULT_US_APPLICANT_COUNTRY, withoutPart10Boxes } from '@/lib/i693/ai-fill'
 import { mergeAcceptedI693AiDraft } from '@/lib/i693/supporting-documents/merge-draft'
 import { EMPTY_I693_FORM, mergeI693Form } from '@/lib/i693/types'
 import type { I693FormData } from '@/lib/i693/types'
@@ -132,15 +132,22 @@ describe('mergeAcceptedI693AiDraft after AI fill', () => {
   })
 })
 
-describe('withoutPart10Results (AI run leaves Part 10 Results to the civil surgeon)', () => {
+describe('withoutPart10Boxes (AI run leaves the Part 10 boxes to the civil surgeon)', () => {
   it('blanks the result and remarks the AI returned so the form keeps its own', () => {
     const current = mergeI693Form({})
     const aiDraft: Partial<I693FormData> = {
-      civil_surgeon: { ...current.civil_surgeon, surgeon_name: 'Dr. A', vaccinations_complete: true, vaccination_remarks: 'All done' },
+      civil_surgeon: {
+        ...current.civil_surgeon,
+        surgeon_name: 'Dr. A',
+        vaccinations_complete: true,
+        vaccination_remarks: 'All done',
+        summary_remarks: 'The patient presented for an immigration medical examination.',
+      },
     }
-    const merged = mergeAcceptedI693AiDraft(current, mergeI693Form(withoutPart10Results(aiDraft)))
+    const merged = mergeAcceptedI693AiDraft(current, mergeI693Form(withoutPart10Boxes(aiDraft)))
     expect(merged.civil_surgeon.vaccinations_complete).toBeNull()
     expect(merged.civil_surgeon.vaccination_remarks).toBe('')
+    expect(merged.civil_surgeon.summary_remarks).toBe('')
     expect(merged.civil_surgeon.surgeon_name).toBe('Dr. A')
   })
 
@@ -151,14 +158,19 @@ describe('withoutPart10Results (AI run leaves Part 10 Results to the civil surge
     const aiDraft: Partial<I693FormData> = {
       civil_surgeon: { ...current.civil_surgeon, vaccinations_complete: false, vaccination_remarks: 'Missing MMR' },
     }
-    const merged = mergeAcceptedI693AiDraft(current, mergeI693Form(withoutPart10Results(aiDraft)))
+    const merged = mergeAcceptedI693AiDraft(current, mergeI693Form(withoutPart10Boxes(aiDraft)))
     expect(merged.civil_surgeon.vaccinations_complete).toBe(true)
     expect(merged.civil_surgeon.vaccination_remarks).toBe('Series complete')
   })
 
   it('drops the legacy medical_examination copies too', () => {
-    const draft = withoutPart10Results({
-      medical_examination: { vaccinations_complete: true, vaccination_remarks: 'x', date_signed: '2026-01-01' },
+    const draft = withoutPart10Boxes({
+      medical_examination: {
+        vaccinations_complete: true,
+        vaccination_remarks: 'x',
+        civil_surgeon_remarks: 'summary',
+        date_signed: '2026-01-01',
+      },
     } as Partial<I693FormData>)
     expect(draft.medical_examination).toEqual({ date_signed: '2026-01-01' })
   })
