@@ -16,6 +16,10 @@ type Props = {
   inputClassName?: string
   sectionClassName?: string
   showOptionalHint?: boolean
+  /** Pregnancy questions show for female patients (and when sex is unknown). */
+  patientSex?: string | null
+  /** I-693 visits are screening visits: the chief complaint is fixed and no severity is asked. */
+  visitType?: 'i693' | 'general'
 }
 
 export function IntakeFormFields({
@@ -25,9 +29,14 @@ export function IntakeFormFields({
   inputClassName = DEFAULT_INPUT,
   sectionClassName = DEFAULT_SECTION,
   showOptionalHint = false,
+  patientSex,
+  visitType = 'general',
 }: Props) {
   const { t } = useT()
   const relievingFactors = value.relieving_factors ?? []
+  const sex = (patientSex ?? '').trim().toLowerCase()
+  const askPregnancy = sex !== 'male'
+  const isI693 = visitType === 'i693'
 
   const patch = (partial: Partial<NurseWalkInIntakeInput>) => {
     onChange({ ...value, ...partial })
@@ -76,21 +85,23 @@ export function IntakeFormFields({
               placeholder={t('nurse_walkin.symptom_location_ph')}
             />
           </div>
-          <div>
-            <label className="text-xs text-slate-600">{t('nurse_walkin.severity')}</label>
-            <select
-              value={value.severity ?? ''}
-              onChange={(e) => patch({ severity: e.target.value ? Number(e.target.value) : null })}
-              className={`${inputClassName} mt-1`}
-            >
-              <option value="">{t('nurse_walkin.select')}</option>
-              {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
-            </select>
-          </div>
+          {!isI693 ? (
+            <div>
+              <label className="text-xs text-slate-600">{t('nurse_walkin.severity')}</label>
+              <select
+                value={value.severity ?? ''}
+                onChange={(e) => patch({ severity: e.target.value ? Number(e.target.value) : null })}
+                className={`${inputClassName} mt-1`}
+              >
+                <option value="">{t('nurse_walkin.select')}</option>
+                {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
           <div className="md:col-span-2">
             <label className="text-xs text-slate-600">{t('nurse_walkin.symptom_details')}</label>
             <input
@@ -195,6 +206,57 @@ export function IntakeFormFields({
           </div>
         </div>
       </section>
+
+      {askPregnancy ? (
+        <section>
+          <h4 className={sectionClassName}>{t('nurse_walkin.pregnancy')}</h4>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <span className="text-xs text-slate-600">{t('nurse_walkin.pregnant')}</span>
+              <div className="flex gap-4 mt-2">
+                {([true, false] as const).map((v) => (
+                  <label key={String(v)} className="inline-flex items-center gap-1.5 text-sm text-slate-700 cursor-pointer">
+                    <input
+                      type="radio"
+                      name={`${fieldPrefix}-pregnant`}
+                      checked={value.pregnant === v}
+                      onChange={() => patch(v ? { pregnant: true } : { pregnant: false, pregnancy_weeks: null, lmp: null })}
+                    />
+                    {v ? t('common.yes') : t('common.no')}
+                  </label>
+                ))}
+              </div>
+            </div>
+            {value.pregnant ? (
+              <>
+                <div>
+                  <label className="text-xs text-slate-600">{t('nurse_walkin.pregnancy_weeks')}</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={45}
+                    value={value.pregnancy_weeks ?? ''}
+                    onChange={(e) => patch({ pregnancy_weeks: e.target.value === '' ? null : Number(e.target.value) })}
+                    className={`${inputClassName} mt-1`}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-slate-600">{t('nurse_walkin.lmp')}</label>
+                  <input
+                    type="date"
+                    value={value.lmp ?? ''}
+                    onChange={(e) => patch({ lmp: e.target.value || null })}
+                    className={`${inputClassName} mt-1`}
+                  />
+                </div>
+                {value.pregnancy_weeks == null && !value.lmp ? (
+                  <p className="md:col-span-3 text-xs text-amber-700">{t('nurse_walkin.pregnancy_weeks_required')}</p>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
 
       <section>
         <h4 className={sectionClassName}>{t('nurse_walkin.social_history')}</h4>

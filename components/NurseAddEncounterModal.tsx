@@ -721,6 +721,7 @@ export function NurseAddEncounterModal({ isOpen, onClose, onCreated, defaultLoca
                   inputClassName={INPUT}
                   sectionClassName={SECTION}
                   showOptionalHint
+                  patientSex={selectedPatient?.gender ?? null}
                 />
               )}
 

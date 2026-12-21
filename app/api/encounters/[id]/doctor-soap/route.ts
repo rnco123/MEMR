@@ -18,6 +18,7 @@ import { assertEncounterAccess, ENCOUNTER_WRITE_ACCESS } from '@/lib/encounters/
 import { resolveEncounterWriteAllowed } from '@/lib/encounters/access-helpers'
 import { mapRoleToEnum } from '@/lib/roles'
 import { auditPhi } from '@/lib/audit-phi'
+import { assertSoapSignable, SoapBlockedError } from '@/lib/soap/soap-sign-gate'
 
 export const dynamic = 'force-dynamic'
 
@@ -96,6 +97,17 @@ export async function PUT(request: Request, { params }: { params: { id: string }
 
     const admin = createAdminClient()
     await assertEncounterAccess(admin, user.id, encounterId, ENCOUNTER_WRITE_ACCESS)
+    // Template Block checks: a provider is signing now, so only the chart and
+    // the note text can fail here.
+    const { warnings } = await assertSoapSignable(admin, encounterId, {
+      note: {
+        subjective: parsed.data.subjective_text ?? '',
+        objective: parsed.data.objective_text ?? '',
+        assessment: parsed.data.assessment_text ?? '',
+        plan: parsed.data.plan_text ?? '',
+      },
+      providerSigned: true,
+    })
     const result = await saveDoctorSoapNote(admin, {
       encounterId,
       userId: user.id,
@@ -119,8 +131,12 @@ export async function PUT(request: Request, { params }: { params: { id: string }
       success: true,
       doctor_soap: result.doctor_soap,
       last_audit: result.last_audit,
+      warnings,
     })
   } catch (e) {
+    if (e instanceof SoapBlockedError) {
+      return NextResponse.json({ error: e.message, code: e.code, blocks: e.blocks }, { status: e.statusCode })
+    }
     return handleApiError(e)
   }
 }

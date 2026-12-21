@@ -2,15 +2,16 @@ import {
   coerceSystemStatus,
   formatFindingLabels,
   formatPhysicalExaminationForContext,
-  getExamSystemStatus,
-  getRosSystemStatus,
+  examStatusOf,
+  rosRowStatus,
   type ExamData,
+  type ExamStatus,
+  type RosStatus,
   type FindingSelectionMap,
   type PhysicalExamAuditSummary,
   type PhysicalExaminationData,
   type RosData,
   type RosExamData,
-  type SystemStatus,
 } from '@/lib/encounter/physical-examination'
 import { EXAM_ROWS, ROS_ROWS, type ExamRowDef, type RosRowDef } from '@/lib/encounter/physical-examination-rows'
 
@@ -41,13 +42,31 @@ const LINE = { r: 226, g: 232, b: 240 } as const
 const PANEL = { r: 248, g: 250, b: 252 } as const
 const BRAND = { r: 46, g: 110, b: 243 } as const
 
-const STATUS_META: Record<
-  NonNullable<SystemStatus>,
-  { label: string; rowFill: [number, number, number]; pillFill: [number, number, number]; text: [number, number, number] }
+/** Printed status word per spec value; legacy letters are translated before lookup. */
+type PdfStatus = RosStatus | ExamStatus
+type PdfStatusBucket = 'N' | 'A' | 'NA'
+
+const BUCKET_STYLE: Record<
+  PdfStatusBucket,
+  { rowFill: [number, number, number]; pillFill: [number, number, number]; text: [number, number, number] }
 > = {
-  N: { label: 'Normal', rowFill: [240, 253, 244], pillFill: [209, 250, 229], text: [4, 120, 87] },
-  A: { label: 'Abnormal', rowFill: [254, 242, 242], pillFill: [254, 226, 226], text: [185, 28, 28] },
-  NA: { label: 'Not assessed', rowFill: [248, 250, 252], pillFill: [241, 245, 249], text: [71, 85, 105] },
+  N: { rowFill: [240, 253, 244], pillFill: [209, 250, 229], text: [4, 120, 87] },
+  A: { rowFill: [254, 242, 242], pillFill: [254, 226, 226], text: [185, 28, 28] },
+  NA: { rowFill: [248, 250, 252], pillFill: [241, 245, 249], text: [71, 85, 105] },
+}
+
+const STATUS_META: Record<PdfStatus, { label: string; bucket: PdfStatusBucket }> = {
+  denies: { label: 'Denies', bucket: 'N' },
+  positive: { label: 'Positive', bucket: 'A' },
+  not_asked: { label: 'Not asked', bucket: 'NA' },
+  normal: { label: 'Normal', bucket: 'N' },
+  abnormal: { label: 'Abnormal', bucket: 'A' },
+  not_performed: { label: 'Not performed', bucket: 'NA' },
+  deferred: { label: 'Deferred', bucket: 'NA' },
+}
+
+function statusStyle(status: PdfStatus) {
+  return { ...BUCKET_STYLE[STATUS_META[status].bucket], label: STATUS_META[status].label }
 }
 
 function formatUsDate(dateString: string | null | undefined): string {
@@ -102,15 +121,15 @@ function collectExtras(
     .filter(Boolean) as string[]
 }
 
-function countStatuses(data: RosExamData): Record<NonNullable<SystemStatus>, number> {
-  const counts = { N: 0, A: 0, NA: 0 }
+function countStatuses(data: RosExamData): Record<PdfStatusBucket, number> {
+  const counts: Record<PdfStatusBucket, number> = { N: 0, A: 0, NA: 0 }
   for (const row of ROS_ROWS) {
-    const status = getRosSystemStatus(data, row.key)
-    if (status) counts[status] += 1
+    const status = rosRowStatus(data, row.key)
+    if (status) counts[STATUS_META[status].bucket] += 1
   }
   for (const row of EXAM_ROWS) {
-    const status = getExamSystemStatus(data, row.key)
-    if (status) counts[status] += 1
+    const status = examStatusOf(data.exam?.[row.key])
+    if (status) counts[STATUS_META[status].bucket] += 1
   }
   return counts
 }
@@ -182,7 +201,7 @@ class PhysicalExamPdfLayout {
     this.y += boxH + 16
   }
 
-  drawSummary(counts: Record<NonNullable<SystemStatus>, number>) {
+  drawSummary(counts: Record<PdfStatusBucket, number>) {
     const total = counts.N + counts.A + counts.NA
     if (total === 0) return
 
@@ -250,12 +269,12 @@ class PhysicalExamPdfLayout {
     return h
   }
 
-  private drawStatusPill(x: number, y: number, status: SystemStatus | undefined): void {
+  private drawStatusPill(x: number, y: number, status: PdfStatus | null | undefined): void {
     const pillW = 92
     const pillH = 16
 
-    if (status === 'N' || status === 'A' || status === 'NA') {
-      const meta = STATUS_META[status]
+    if (status) {
+      const meta = statusStyle(status)
       this.doc.setFillColor(...meta.pillFill)
       this.doc.setDrawColor(...meta.text)
       this.doc.setLineWidth(0.5)
@@ -278,15 +297,15 @@ class PhysicalExamPdfLayout {
 
   private drawTableRow(
     label: string,
-    status: SystemStatus | undefined,
+    status: PdfStatus | null | undefined,
     extras: string[],
     layout: { systemW: number; statusW: number; detailsX: number; detailsW: number }
   ): number {
     const rowH = this.measureTableRow(label, extras, layout.detailsW)
     this.newPageIfNeeded(rowH)
 
-    if (status === 'N' || status === 'A' || status === 'NA') {
-      const fill = STATUS_META[status].rowFill
+    if (status) {
+      const fill = statusStyle(status).rowFill
       this.doc.setFillColor(...fill)
       this.doc.rect(MARGIN, this.y, CONTENT_W, rowH, 'F')
     }
@@ -317,7 +336,7 @@ class PhysicalExamPdfLayout {
   private drawSystemTable(
     title: string,
     rows: RosRowDef[] | ExamRowDef[],
-    getStatus: (key: string) => SystemStatus | undefined,
+    getStatus: (key: string) => PdfStatus | null | undefined,
     getSectionData: () => Record<string, unknown> | undefined,
     findings: FindingSelectionMap | undefined
   ) {
@@ -345,7 +364,7 @@ class PhysicalExamPdfLayout {
     this.drawSystemTable(
       'Review of Systems (ROS)',
       ROS_ROWS,
-      (key) => getRosSystemStatus(ctx.rosExam, key as keyof RosData),
+      (key) => rosRowStatus(ctx.rosExam, key as keyof RosData),
       () => ctx.rosExam.ros as Record<string, unknown> | undefined,
       ctx.rosExam.ros_findings
     )
@@ -353,7 +372,7 @@ class PhysicalExamPdfLayout {
     this.drawSystemTable(
       'Physical Examination (EXAM)',
       EXAM_ROWS,
-      (key) => getExamSystemStatus(ctx.rosExam, key as keyof ExamData),
+      (key) => examStatusOf(ctx.rosExam.exam?.[key as keyof ExamData]),
       () => ctx.rosExam.exam as Record<string, unknown> | undefined,
       ctx.rosExam.exam_findings
     )

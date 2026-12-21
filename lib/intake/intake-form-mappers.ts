@@ -77,6 +77,12 @@ export function intakeRowToFormInput(row: Record<string, unknown> | null): Nurse
       row.occupation != null && Number.isFinite(Number(row.occupation))
         ? Number(row.occupation)
         : null,
+    pregnant: typeof row.pregnant === 'boolean' ? row.pregnant : null,
+    pregnancy_weeks:
+      row.pregnancy_weeks != null && Number.isFinite(Number(row.pregnancy_weeks))
+        ? Number(row.pregnancy_weeks)
+        : null,
+    lmp: row.lmp ? String(row.lmp).slice(0, 10) : null,
   }
 }
 

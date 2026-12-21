@@ -1178,6 +1178,7 @@ export function EncounterDetailModal({
                     encounterId={encounterId}
                     encounterStatus={encounter.status}
                     canEdit={canEditPhysicalExam}
+                    patientSex={patient?.gender}
                     onSaved={async () => {
                       await refreshEncounterFromApi()
                     }}
@@ -1196,6 +1197,8 @@ export function EncounterDetailModal({
                     encounterId={encounterId}
                     intake={intake}
                     canEdit={intakeEditable}
+                    patientSex={patient?.gender}
+                    visitType={showI693Form ? 'i693' : 'general'}
                     onUpdated={() => {
                       void refreshEncounterFromApi()
                     }}

@@ -82,6 +82,8 @@ export async function POST(request: NextRequest) {
             ? 'SOAP data stored successfully'
             : 'SOAP saved from chart data. AI assessment/plan unavailable — complete them manually.',
         mode: note.mode,
+        blocks: note.blocks,
+        warnings: note.warnings,
         note: {
           subjective_text: note.subjective,
           objective_text: note.objective,

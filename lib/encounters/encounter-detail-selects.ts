@@ -18,7 +18,7 @@ export const APPOINTMENT_DETAIL_SELECT =
   'id, appointment_date, appointment_time, onsite_type, patient_id, service_id, location_id, services:service_id ( id, title_en, title_es ), locations:location_id ( title, location_code, tenant_id )'
 
 export const INTAKE_FORM_DETAIL_SELECT =
-  'id, appointment_id, chief_complaint, location, severity, symptoms_description, medical_conditions, surgeries, allergies, current_medications, fh_diabetes, fh_hypertension, fh_cancer, fh_heart_disease, tobacco_use, alcohol_use, drug_use, onset, relieving_factors, cancer_type, number_of_pregnancies, birth_control, last_pap_smear_status, last_pap_smear_month_year, mammography_status, mammography_month_year, last_prostate_exam_status, last_prostate_exam_month_year, occupation, created_at, updated_at, edited_by, editor_role, editor_name'
+  'id, appointment_id, chief_complaint, location, severity, symptoms_description, medical_conditions, surgeries, allergies, current_medications, fh_diabetes, fh_hypertension, fh_cancer, fh_heart_disease, tobacco_use, alcohol_use, drug_use, onset, relieving_factors, cancer_type, number_of_pregnancies, birth_control, last_pap_smear_status, last_pap_smear_month_year, mammography_status, mammography_month_year, last_prostate_exam_status, last_prostate_exam_month_year, occupation, pregnant, pregnancy_weeks, lmp, created_at, updated_at, edited_by, editor_role, editor_name'
 
 export const INTAKE_VIDEO_SELECT =
   'chief_complaint, symptoms_description, location, severity, onset, medical_conditions, allergies, current_medications, surgeries, tobacco_use, alcohol_use, drug_use'

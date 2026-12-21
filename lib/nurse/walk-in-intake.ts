@@ -56,6 +56,13 @@ export function buildIntakeFormRow(
 
   if (intake.occupation != null) row.occupation = intake.occupation
 
+  if (intake.pregnant !== undefined) {
+    row.pregnant = intake.pregnant
+    // Weeks and LMP only mean something while pregnant.
+    row.pregnancy_weeks = intake.pregnant ? (intake.pregnancy_weeks ?? null) : null
+    row.lmp = intake.pregnant ? (intake.lmp?.trim() || null) : null
+  }
+
   return Object.keys(row).length > 0 ? row : null
 }
 
