@@ -137,7 +137,11 @@ export function ageFromDateOfBirth(dob: unknown, now: Date = new Date()): number
   if (!text) return null
   const birth = new Date(text.includes('T') ? text : `${text.slice(0, 10)}T12:00:00`)
   if (Number.isNaN(birth.getTime())) return null
-  const age = Math.floor((now.getTime() - birth.getTime()) / (365.25 * 24 * 3600 * 1000))
+  // Calendar years, not days / 365.25, which is a year short on some birthdays.
+  const hadBirthday =
+    now.getMonth() > birth.getMonth() ||
+    (now.getMonth() === birth.getMonth() && now.getDate() >= birth.getDate())
+  const age = now.getFullYear() - birth.getFullYear() - (hadBirthday ? 0 : 1)
   return Number.isFinite(age) && age >= 0 && age < 130 ? age : null
 }
 

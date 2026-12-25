@@ -21,9 +21,10 @@ describe('intake text helpers', () => {
   })
 
   it('derives age and sex', () => {
-    const dob = new Date()
-    dob.setFullYear(dob.getFullYear() - 40)
-    expect(ageFromDateOfBirth(dob.toISOString().slice(0, 10))).toBe(40)
+    const now = new Date(2026, 11, 25, 9)
+    expect(ageFromDateOfBirth('1986-12-24', now)).toBe(40)
+    expect(ageFromDateOfBirth('1986-12-25', now)).toBe(40) // birthday, before noon
+    expect(ageFromDateOfBirth('1986-12-26', now)).toBe(39)
     expect(ageFromDateOfBirth('not-a-date')).toBeNull()
     expect(soapSexOf('Female')).toBe('female')
     expect(soapSexOf('other')).toBeNull()
