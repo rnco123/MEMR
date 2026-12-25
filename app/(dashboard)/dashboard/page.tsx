@@ -1,6 +1,7 @@
 'use client'
 
 import { useAuth } from '@/lib/auth-context'
+import { useUserProfile } from '@/lib/hooks/use-user-profile'
 import { withRoleProtection } from '@/lib/hoc/withRoleProtection'
 import { ROLE_PERMISSIONS, getRoleLabel, isPhysicianRole, FULL_CLINICAL_DASHBOARD_ROLES } from '@/lib/roles'
 import Link from 'next/link'
@@ -27,6 +28,8 @@ interface UpcomingAppointment {
 
 function DashboardPage() {
   const { user, role } = useAuth()
+  const { profile } = useUserProfile()
+  const firstName = profile?.full_name?.replace(/^dr\.?\s+/i, '').trim().split(/\s+/)[0]
   const { t, language } = useT()
   const router = useRouter()
   const [isAvailable, setIsAvailable] = useState<boolean | null>(null)
@@ -211,7 +214,7 @@ function DashboardPage() {
         {/* Welcome Section */}
         <div className="mb-8">
           <h2 className="text-3xl font-bold text-slate-900 mb-1">
-            {t('dashboard.welcome_back_name', { name: user?.user_metadata?.full_name?.split(' ')[0] || 'User' })}
+            {t('dashboard.welcome_back_name', { name: firstName || 'User' })}
           </h2>
           <p className="text-slate-500 text-sm">
             {isDoctorLike

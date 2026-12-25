@@ -2,6 +2,7 @@
  * Zod validation schemas for all API inputs
  */
 
+import { TENANT_TYPES } from '@/lib/tenants/types'
 import { z } from 'zod'
 
 // Patient validation
@@ -480,6 +481,7 @@ export const tenantCreateSchema = z.object({
     .min(1)
     .max(20)
     .regex(/^[a-zA-Z0-9_-]+$/, 'Tenant code must be letters, numbers, hyphen, or underscore'),
+  tenant_type: z.enum(TENANT_TYPES).optional().default('clinic'),
 })
 
 export type TenantCreateInput = z.infer<typeof tenantCreateSchema>

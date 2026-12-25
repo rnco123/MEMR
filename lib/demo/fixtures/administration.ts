@@ -371,7 +371,7 @@ function createTenant(body: unknown) {
   if (!name || !code) return badRequest('Name and tenant code are required')
   if (allTenants().some((t) => t.tenant_code.toLowerCase() === code.toLowerCase())) return conflict('Tenant code already exists')
   const at = nowIso()
-  const row: TenantRow = { id: nextDemoId(), name, tenant_code: code, is_active: true, created_at: at, updated_at: at }
+  const row: TenantRow = { id: nextDemoId(), name, tenant_code: code, tenant_type: b.tenant_type === 'partner' ? 'partner' : 'clinic', is_active: true, created_at: at, updated_at: at }
   addDemoRow('tenants', row)
   return { success: true, data: row }
 }

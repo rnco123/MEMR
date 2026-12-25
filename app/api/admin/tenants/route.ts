@@ -40,12 +40,15 @@ export async function POST(request: Request) {
     const result = await bridgePost<{ data: TenantRow }>('/tenants', {
       name: parsed.data.name.trim(),
       tenant_code: parsed.data.tenant_code.trim(),
+      // Sent only for partners: clinic is the bridge's default.
+      ...(parsed.data.tenant_type === 'partner' ? { tenant_type: 'partner' } : {}),
     })
 
     await logAuditEvent('settings_changed', 'system', result.data.id, {
       action: 'tenant_created',
       name: result.data.name,
       tenant_code: result.data.tenant_code,
+      tenant_type: parsed.data.tenant_type,
       actor_id: user.id,
     })
 

@@ -83,11 +83,10 @@ describe('answerDemoRequest', () => {
     expect(await seen.json()).toEqual({ success: true })
   })
 
-  it('lets sign-in, the admin profile, chat and the audit trail through', () => {
-    for (const path of ['/api/auth/login', '/api/me/profile', '/api/me', '/api/chat/users', '/api/audit']) {
+  it('lets sign-in, chat and the audit trail through', () => {
+    for (const path of ['/api/auth/login', '/api/me', '/api/chat/users', '/api/audit']) {
       expect(answerDemoRequest('POST', url(path), null)).toBeNull()
     }
-    expect(answerDemoRequest('GET', url('/api/me/profile'), null)).toBeNull()
     expect(answerDemoRequest('GET', url('/api/audit-logs'), null)).not.toBeNull()
     // The location list comes from the fixtures so filters show demo clinics.
     expect(answerDemoRequest('GET', url('/api/me/locations'), null)).not.toBeNull()
@@ -95,6 +94,13 @@ describe('answerDemoRequest', () => {
 })
 
 describe('demo roles', () => {
+  it('shows the admin as Alex, never the real account, and refuses to save over it', async () => {
+    const { answerDemoRequest } = load(true)
+    const res = answerDemoRequest('GET', url('/api/me/profile'), null)!
+    expect(await res.json()).toMatchObject({ role: 'admin', full_name: 'Alex Carter', display_name: 'Alex Carter', email: expect.stringMatching(/example\.com$/) })
+    expect(answerDemoRequest('PATCH', url('/api/me/profile'), { full_name: 'x' })!.status).toBe(403)
+  })
+
   it('signs in as the demo doctor: the profile the app reads its role from is fictional', async () => {
     const { answerDemoRequest, getDemoRole } = load(true, 'doctor')
     expect(getDemoRole()).toBe('doctor')

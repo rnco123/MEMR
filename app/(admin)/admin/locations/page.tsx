@@ -22,7 +22,7 @@ import { suggestNextTenantCode } from '@/lib/locations/suggest-codes'
 import { useTenantColors } from '@/lib/configurations/use-tenant-colors'
 import { useT } from '@/lib/i18n'
 import { UserRole } from '@/lib/roles'
-import type { TenantRow } from '@/lib/tenants/types'
+import { clinicTenants, isPartnerTenant, type TenantRow, type TenantType } from '@/lib/tenants/types'
 import { toast } from 'sonner'
 
 type LocationRow = {
@@ -125,7 +125,11 @@ function AdminLocationsPage() {
   const [defaultTenantId, setDefaultTenantId] = useState(1)
   const [showCreateForm, setShowCreateForm] = useState(false)
   const [showTenantForm, setShowTenantForm] = useState(false)
-  const [tenantForm, setTenantForm] = useState({ name: '', tenant_code: '' })
+  const [tenantForm, setTenantForm] = useState<{ name: string; tenant_code: string; tenant_type: TenantType }>({
+    name: '',
+    tenant_code: '',
+    tenant_type: 'clinic',
+  })
   const [tenantSubmitting, setTenantSubmitting] = useState(false)
   const [createForm, setCreateForm] = useState(blankForm())
   const [createFieldAuto, setCreateFieldAuto] = useState<LocationFieldAuto>({
@@ -159,9 +163,8 @@ function AdminLocationsPage() {
       if (!res.ok) throw new Error(json.error || 'Failed to load tenants')
       const rows = (json.data ?? []) as TenantRow[]
       setTenants(rows)
-      if (rows.length > 0) {
-        setDefaultTenantId(rows[0]!.id)
-      }
+      const firstClinic = clinicTenants(rows)[0]
+      if (firstClinic) setDefaultTenantId(firstClinic.id)
     } catch (e) {
       console.error(e)
     }
@@ -295,7 +298,7 @@ function AdminLocationsPage() {
     setShowTenantForm((current) => {
       const next = !current
       if (next) {
-        setTenantForm({ name: '', tenant_code: suggestNextTenantCode(tenants) })
+        setTenantForm({ name: '', tenant_code: suggestNextTenantCode(tenants), tenant_type: 'clinic' })
       }
       return next
     })
@@ -317,6 +320,7 @@ function AdminLocationsPage() {
         body: JSON.stringify({
           name: tenantForm.name.trim(),
           tenant_code: tenantForm.tenant_code.trim(),
+          tenant_type: tenantForm.tenant_type,
         }),
       })
       const json = await res.json()
@@ -329,10 +333,11 @@ function AdminLocationsPage() {
       }
       const created = json.data as TenantRow
       toast.success(t('locations.toast_tenant_created'))
-      setTenantForm({ name: '', tenant_code: '' })
+      setTenantForm({ name: '', tenant_code: '', tenant_type: 'clinic' })
       setShowTenantForm(false)
       await loadTenants()
-      applyTenantToForms(created.id)
+      // A partner owns no locations, so it is never the tenant of the open form.
+      if (!isPartnerTenant(created)) applyTenantToForms(created.id)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('locations.toast_tenant_create_failed'))
     } finally {
@@ -477,7 +482,7 @@ function AdminLocationsPage() {
           className="mt-1 w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900"
         >
           <option value="">{t('locations.no_tenant')}</option>
-          {tenants.map((tenant) => (
+          {clinicTenants(tenants).map((tenant) => (
             <option key={tenant.id} value={tenant.id}>
               {tenant.name} ({tenant.tenant_code})
             </option>
@@ -486,7 +491,7 @@ function AdminLocationsPage() {
         <button
           type="button"
           onClick={() => {
-            setTenantForm({ name: '', tenant_code: suggestNextTenantCode(tenants) })
+            setTenantForm({ name: '', tenant_code: suggestNextTenantCode(tenants), tenant_type: 'clinic' })
             setShowTenantForm(true)
           }}
           className="mt-1 text-xs font-medium text-purple-600 hover:text-purple-800 hover:underline"
@@ -677,7 +682,37 @@ function AdminLocationsPage() {
               />
               <p className="mt-1 text-xs text-slate-400">{t('locations.auto_in_box')}</p>
             </div>
+            <div>
+              <label htmlFor="tenant-type" className="text-sm text-slate-700">
+                {t('locations.tenant_type')}
+              </label>
+              <select
+                id="tenant-type"
+                value={tenantForm.tenant_type}
+                onChange={(e) => setTenantForm((f) => ({ ...f, tenant_type: e.target.value as TenantType }))}
+                className="mt-1 w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900"
+              >
+                <option value="clinic">{t('locations.tenant_type_clinic')}</option>
+                <option value="partner">{t('locations.tenant_type_partner')}</option>
+              </select>
+              <p className="mt-1 text-xs text-slate-500">
+                {t(
+                  tenantForm.tenant_type === 'partner'
+                    ? 'locations.tenant_type_partner_hint'
+                    : 'locations.tenant_type_clinic_hint'
+                )}
+              </p>
+            </div>
           </div>
+          {tenants.some(isPartnerTenant) ? (
+            <p className="text-sm text-slate-600">
+              <span className="font-medium">{t('locations.partner_tenants')}</span>{' '}
+              {tenants
+                .filter(isPartnerTenant)
+                .map((tenant) => t('locations.tenant_badge', { name: tenant.name, code: tenant.tenant_code }))
+                .join(', ')}
+            </p>
+          ) : null}
           <button
             type="submit"
             disabled={
@@ -733,7 +768,7 @@ function AdminLocationsPage() {
               className="bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900"
             >
               <option value="all">{t('locations.filter_all_tenants')}</option>
-              {tenants.map((tenant) => (
+              {clinicTenants(tenants).map((tenant) => (
                 <option key={tenant.id} value={tenant.id}>
                   {tenant.name} ({tenant.tenant_code})
                 </option>

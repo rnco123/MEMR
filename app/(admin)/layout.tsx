@@ -22,6 +22,7 @@ import { AuditTracker } from '@/components/AuditTracker'
 import { LoadingSpinner } from '@/components/LoadingSpinner'
 import { maintenanceTickerShellClassName } from '@/lib/maintenance-ticker'
 import { isDemoModeOn, setDemoMode } from '@/lib/demo/demo-mode'
+import { isSuperAdmin } from '@/lib/super-admin'
 
 const adminNavItems = [
   {
@@ -209,13 +210,17 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     setDemoOn(isDemoModeOn())
   }, [])
 
+  // Teal header and badge, so it is clear which kind of admin is signed in. Hidden in demo mode.
+  const superAdmin = !demoOn && isSuperAdmin(user)
+
   const displayName =
     profile?.display_name ??
     resolveDisplayName({
       full_name: profile?.full_name,
-      email: profile?.email ?? user?.email,
+      // Until the demo profile loads, fall back to the title, not the real name.
+      email: profile?.email ?? (demoOn ? null : user?.email),
       role: role ?? 'admin',
-      userMetadata: user?.user_metadata,
+      userMetadata: demoOn ? null : user?.user_metadata,
       fallback: 'Administrator',
     })
 
@@ -378,7 +383,11 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   return (
     <div className={`flex flex-col overflow-hidden bg-[#f6f2ff] ${maintenanceTickerShellClassName()}`}>
-      <header className="bg-[#fdfbff] border-b border-purple-100 sticky top-0 z-40">
+      <header
+        className={`sticky top-0 z-40 border-b ${
+          superAdmin ? 'bg-teal-50 border-teal-300' : 'bg-[#fdfbff] border-purple-100'
+        }`}
+      >
         <div className="px-4 sm:px-6 lg:px-8">
           <div className="flex justify-between items-center gap-2 h-16 min-h-[4rem]">
             <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
@@ -389,8 +398,12 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               />
               <Link href="/admin" className="flex min-w-0 items-center gap-2 sm:gap-3 shrink-0">
                 <BrandLogo variant="header" className="shadow-md !py-1" />
-                <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-purple-100 text-purple-700">
-                  {t('admin.badge')}
+                <span
+                  className={`items-center gap-1.5 whitespace-nowrap px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                    superAdmin ? 'inline-flex bg-teal-700 text-white' : 'hidden sm:inline-flex bg-purple-100 text-purple-700'
+                  }`}
+                >
+                  {t(superAdmin ? 'admin.super_badge' : 'admin.badge')}
                 </span>
               </Link>
             </div>
@@ -453,7 +466,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           homeHref="/admin"
           user={{
             name: displayName,
-            subtitle: t('admin.administrator'),
+            subtitle: t(superAdmin ? 'admin.super_badge' : 'admin.administrator'),
             avatarId: profile?.avatar_id,
             avatarUrl: profile?.avatar_url,
             profileHref: '/admin/profile',

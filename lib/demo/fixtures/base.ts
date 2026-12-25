@@ -47,6 +47,9 @@ export const DEMO_STAFF: DemoStaff[] = [
   { uid: '00000000-0000-4000-8000-000000000a07', role: 'pa', full_name: 'Ravi Shah, PA-C', email: 'ravi.shah@lakeside.example.com', location_ids: [9103], doctor_id: 9304, npi: '1999999904' },
 ]
 
+/** Who the admin appears as in demo mode, in place of their real name and email. */
+export const DEMO_ADMIN = { full_name: 'Alex Carter', email: 'alex.carter@sunrise.example.com' }
+
 export const demoDoctors = () => DEMO_STAFF.filter((s) => s.doctor_id != null)
 
 const FIRST = ['Ana', 'Luis', 'Maria', 'James', 'Sofia', 'Daniel', 'Grace', 'Omar', 'Lucia', 'Ethan', 'Fatima', 'Noah', 'Isabel', 'Victor', 'Mei', 'Samuel', 'Rosa', 'Andre', 'Leila', 'Tomas', 'Nadia', 'Kevin', 'Paula', 'Hugo']

@@ -19,6 +19,7 @@ import { MobileTabBar, type MobileTabItem } from '@/components/mobile/MobileTabB
 import { InstallPromptBanner } from '@/components/pwa/InstallPromptBanner'
 import { useUserProfile } from '@/lib/hooks/use-user-profile'
 import { resolveDisplayName } from '@/lib/display-name'
+import { isDemoModeOn } from '@/lib/demo/demo-mode'
 import { isPhysicianRole } from '@/lib/roles'
 import { maintenanceTickerShellClassName } from '@/lib/maintenance-ticker'
 
@@ -241,13 +242,15 @@ export default function DashboardLayout({
     },
   ]
 
+  // Until the demo profile loads, never fall back to the real admin's name.
+  const nameSource = isDemoModeOn() ? null : user
   const displayName =
     profile?.display_name ??
     resolveDisplayName({
       full_name: profile?.full_name,
-      email: profile?.email ?? user?.email,
+      email: profile?.email ?? nameSource?.email,
       role: role ?? undefined,
-      userMetadata: user?.user_metadata,
+      userMetadata: nameSource?.user_metadata,
     })
 
   const showSidebar = isPhysicianRole(role) || role === 'nurse' || role === 'admin'

@@ -5,7 +5,7 @@ import { LoadingSpinner } from '@/components/LoadingSpinner'
 import { withRoleProtection } from '@/lib/hoc/withRoleProtection'
 import { useT } from '@/lib/i18n'
 import { UserRole } from '@/lib/roles'
-import type { TenantRow } from '@/lib/tenants/types'
+import { clinicTenants, type TenantRow } from '@/lib/tenants/types'
 import { toast } from 'sonner'
 import {
   countLocationAssignments,
@@ -117,7 +117,7 @@ function AdminConfigurationsPage() {
             const res = await fetch('/api/admin/tenants', { credentials: 'include' })
             const json = await res.json()
             if (!res.ok) return [] as TenantRow[]
-            return (json.data ?? []) as TenantRow[]
+            return clinicTenants((json.data ?? []) as TenantRow[])
           } catch {
             return [] as TenantRow[]
           }
