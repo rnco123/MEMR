@@ -107,3 +107,89 @@ export type PartnerBookingRow = {
   service_title_en: string
   service_title_es: string | null
 }
+
+export type PartnerCreditState = 'active' | 'low' | 'empty' | 'suspended'
+
+export type PartnerCreditSummary = {
+  balance_cents: number
+  state: PartnerCreditState
+  monthly_amount_cents: number
+  last_credit: { amount_cents: number; created_at: string } | null
+  /** First of the earliest month still to be paid; null once the agreement has ended. */
+  next_due_on: string | null
+  overdue: boolean
+  terminated_at: string | null
+  credit_expires_on: string | null
+}
+
+export type PartnerCreditKind = 'monthly' | 'top_up' | 'charge' | 'reversal' | 'expiry'
+
+export type PartnerCreditLine = {
+  id: number
+  entry_no: number
+  kind: PartnerCreditKind
+  amount_cents: number
+  balance_after_cents: number
+  created_at: string
+  created_by: string
+  period: string | null
+  note: string | null
+  approved_by: string | null
+  item_name: string | null
+  booking_id: number | null
+  reversed: boolean
+  location_id: number | null
+  location_title: string | null
+  visit_date: string | null
+  patient_name: string | null
+}
+
+export type PartnerStatement = {
+  month: string
+  opening_cents: number
+  credits_cents: number
+  charges_cents: number
+  closing_cents: number
+  lines: PartnerCreditLine[]
+}
+
+export type PartnerVisitRecord = {
+  booking: PartnerBookingRow
+  /** Clinical details are sent only once the clinic has finished the visit. */
+  finished: boolean
+  note: { subjective: string | null; objective: string | null; assessment: string | null; plan: string | null } | null
+  diagnoses: { code: string | null; name: string }[]
+  prescriptions: { name: string; dosage: string | null; instructions: string | null }[]
+  labs: { name: string; qty: number }[]
+  bill: { item_name: string; amount_cents: number; approved_by: string | null }[]
+}
+
+export type PartnerDecision = 'approved' | 'patient_pays' | 'urgent_care'
+
+export type PartnerStaffItem = {
+  key: string
+  name: string
+  decision: { decision: PartnerDecision; approved_by: string | null; recorded_by: string | null } | null
+}
+
+export type PartnerStaffVisit = {
+  booking: {
+    id: number
+    partner_name: string
+    member_name: string
+    member_date_of_birth: string
+    reason: string
+    status: PartnerBookingStatus
+    coverage: PartnerCoverage
+    service_id: number
+    service_title_en: string
+    service_title_es: string | null
+    linked_by_staff: boolean
+  } | null
+  /** Things ordered at the visit beyond the booked service. */
+  items: PartnerStaffItem[]
+  /** Bookings this visit could be linked to: same clinic, same day, nobody arrived yet. */
+  candidates: { booking_id: number; partner_name: string; member_name: string; date_of_birth: string; time: string; suggested: boolean }[]
+  history: { event: string; actor_name: string | null; reason: string | null; created_at: string }[]
+  can_mark_urgent: boolean
+}

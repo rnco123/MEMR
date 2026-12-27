@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { Field, sendJson } from '@/components/partner/admin/ui'
+import { PartnerCreditSection } from '@/components/partner/PartnerCreditSection'
+import { PartnerVisitRecordView } from '@/components/partner/PartnerVisitRecordView'
 import { PARTNER_BUTTON, PARTNER_INPUT, PARTNER_PRIMARY, PartnerBookingForm } from '@/components/partner/PartnerBookingForm'
 import { formatClinicDateOnly, formatClinicTimeSlot, getClinicTodayDateString } from '@/lib/datetime/clinic-timezone'
 import { useT } from '@/lib/i18n'
@@ -70,12 +72,14 @@ export function PartnerHome() {
       {bookings?.length === 0 ? <p className="text-sm text-slate-600">{t('partner.home.empty')}</p> : null}
       <BookingList title={t('partner.list.upcoming')} rows={upcoming} onChanged={load} />
       <BookingList title={t('partner.list.past')} rows={past} onChanged={load} />
+      <PartnerCreditSection />
     </div>
   )
 }
 
 function BookingList({ title, rows, onChanged }: { title: string; rows: PartnerBookingRow[]; onChanged: () => Promise<void> }) {
   const { t, language } = useT()
+  const [viewing, setViewing] = useState<number | null>(null)
   const [cancelling, setCancelling] = useState<number | null>(null)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -118,6 +122,17 @@ function BookingList({ title, rows, onChanged }: { title: string; rows: PartnerB
                 </p>
                 <p className="break-words text-slate-600">{row.reason}</p>
               </div>
+              <div className="flex flex-wrap gap-2">
+              {row.status === 'arrived' ? (
+                <button
+                  type="button"
+                  className={PARTNER_BUTTON}
+                  aria-expanded={viewing === row.id}
+                  onClick={() => setViewing(viewing === row.id ? null : row.id)}
+                >
+                  {t(viewing === row.id ? 'partner.record.close' : 'partner.record.open')}
+                </button>
+              ) : null}
               {row.status === 'booked' && cancelling !== row.id ? (
                 <button
                   type="button"
@@ -130,7 +145,9 @@ function BookingList({ title, rows, onChanged }: { title: string; rows: PartnerB
                   {t('partner.list.cancel')}
                 </button>
               ) : null}
+              </div>
             </div>
+            {viewing === row.id ? <PartnerVisitRecordView bookingId={row.id} /> : null}
             {cancelling === row.id ? (
               <form onSubmit={(event) => cancel(event, row.id)} className="mt-3 space-y-3">
                 <Field label={t('partner.list.cancel_reason')}>

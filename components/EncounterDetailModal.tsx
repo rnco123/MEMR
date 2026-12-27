@@ -23,6 +23,7 @@ import { normalizePharmacyRow, type PharmacyRecord } from '@/lib/pharmacies/norm
 import { EncounterConsentFormsTab } from './EncounterConsentFormsTab'
 import { EncounterSoapPanel } from './EncounterSoapPanel'
 import { EncounterPatientInfoPanel } from './EncounterPatientInfoPanel'
+import { PartnerVisitPanel } from '@/components/partner/PartnerVisitPanel'
 import { canEditEncounterSoap, canEditSoapByRole } from '@/lib/soap/encounter-doctor-soap'
 import { canDoctorCompleteEncounter } from '@/lib/encounter/complete-encounter'
 import { isPhysicianRole, UserRole, canManageEncounterPharmacy } from '@/lib/roles'
@@ -1165,6 +1166,8 @@ export function EncounterDetailModal({
                     </div>
                   </div>
                 )}
+
+                {appointment && <PartnerVisitPanel appointmentId={appointment.id} />}
 
                 <EncounterPatientInfoPanel
                   encounterId={encounterId}

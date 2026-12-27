@@ -3,6 +3,8 @@ import { handleApiError } from '@/lib/api-error-handler'
 import { googleErrorToAppError, summarizeGoogleHoursSync, syncAllGoogleHours } from '@/lib/locations/google-hours-sync'
 
 export const dynamic = 'force-dynamic'
+// Nothing here reads cookies, so Next would otherwise cache and replay the database calls.
+export const fetchCache = 'force-no-store'
 
 /**
  * Daily Google hours job. The server starts it itself once a day (see

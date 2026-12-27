@@ -6,7 +6,7 @@ import {
   type LocationScope,
 } from '@/lib/locations/scope'
 import { compareActivityDesc, latestActivityTimestamp } from '@/lib/flowboard/activity-sort'
-import { loadPartnerVisits } from '@/lib/partner/visits'
+import { loadPartnerVisits, loadPossiblePartnerVisits, PARTNER_BOOKED_VIA } from '@/lib/partner/visits'
 import { fetchAllPages, fetchInChunks } from '@/lib/supabase/fetch-pages'
 
 /** Appointment date (YYYY-MM-DD) is after today in clinic (Central) time. */
@@ -53,7 +53,7 @@ export type FlowboardRow = {
   /** Set when rooming marked the patient ready for the provider (telemedicine handoff). */
   ready_for_doctor_at: string | null
   /** Set only when a partner organization booked the visit. */
-  partner?: { name: string; reason: string }
+  partner?: { name: string; reason: string; possible?: boolean }
   assigned_doctor?: {
     id: number
     full_name: string
@@ -113,7 +113,7 @@ export async function buildFlowboardRows(
 
   const serviceIds = [...new Set(appointments.map((a) => a.service_id).filter(Boolean))] as number[]
 
-  const [patients, encounters, services, partnerVisits] = await Promise.all([
+  const [patients, encounters, services, partnerVisits, possiblePartners] = await Promise.all([
     fetchInChunks(patientIds, (ids, from, to) =>
       admin
         .from('patients')
@@ -139,6 +139,7 @@ export async function buildFlowboardRows(
         .range(from, to)
     ),
     loadPartnerVisits(admin, appointments),
+    loadPossiblePartnerVisits(admin),
   ])
 
   const servicesById: Record<number, { title_en: string; title_es: string | null }> = {}
@@ -189,6 +190,8 @@ export async function buildFlowboardRows(
     const patient = patientsById.get(appointment.patient_id)
     const partnerVisit = partnerVisits.get(appointment.id)
     if (partnerVisit?.status === 'cancelled') continue
+    // The empty booked slot left behind when staff linked the booking to the visit that arrived.
+    if (appointment.booked_via === PARTNER_BOOKED_VIA && !partnerVisit) continue
     // A member may have a chart at another clinic; the visit belongs where it was booked.
     const effectiveLocationId =
       partnerVisit?.location_id ?? resolveEffectiveLocationId(patient?.location_id, appointment.location_id)
@@ -248,7 +251,9 @@ export async function buildFlowboardRows(
       // Once staff move a visit to the clinic it is an ordinary visit again.
       ...(partnerVisit && partnerVisit.status !== 'not_used'
         ? { partner: { name: partnerVisit.partner_name, reason: partnerVisit.reason } }
-        : {}),
+        : possiblePartners.has(appointment.id) && !partnerVisit
+          ? { partner: { name: possiblePartners.get(appointment.id)!, reason: '', possible: true } }
+          : {}),
       assigned_doctor: assignedDoctor
         ? {
             id: assignedDoctor.id,

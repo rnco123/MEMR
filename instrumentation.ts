@@ -14,6 +14,8 @@ export async function register() {
     startBetterStackHeartbeat()
     const { startGoogleHoursDailySync } = await import('./lib/locations/google-hours-schedule')
     startGoogleHoursDailySync()
+    const { startPartnerJobs } = await import('./lib/partner/schedule')
+    startPartnerJobs()
   }
 
   if (process.env.NEXT_RUNTIME === 'edge') {

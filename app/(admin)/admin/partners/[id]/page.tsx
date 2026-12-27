@@ -5,6 +5,7 @@ import { useParams } from 'next/navigation'
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { LoadingSpinner } from '@/components/LoadingSpinner'
+import { PartnerCreditCard } from '@/components/partner/admin/PartnerCreditCard'
 import { PartnerPricesCard } from '@/components/partner/admin/PartnerPricesCard'
 import { PartnerUsersCard } from '@/components/partner/admin/PartnerUsersCard'
 import { BUTTON, Card, Field, INPUT, PRIMARY, sendJson } from '@/components/partner/admin/ui'
@@ -52,11 +53,12 @@ function AdminPartnerPage() {
     setLocationIds(next.location_ids)
   }, [])
 
-  useEffect(() => {
+  const load = useCallback(() => {
     sendJson<{ data: PartnerDetail }>(url)
       .then((json) => fill(json.data))
       .catch(() => setFailed(true))
   }, [url, fill])
+  useEffect(load, [load])
 
   /** Saves one card and keeps unsaved edits in the others. */
   const save = async (patch: Record<string, unknown>) => {
@@ -148,6 +150,14 @@ function AdminPartnerPage() {
           </div>
         )}
       </Card>
+
+      <PartnerCreditCard
+        url={url}
+        canEdit={data.can_edit_billing}
+        locations={data.clinics.flatMap((clinic) => clinic.locations).filter((l) => data.location_ids.includes(l.id))}
+        refreshKey={JSON.stringify(data.settings)}
+        onEnded={load}
+      />
 
       <Card title={t('partners.details')}>
         <div className="grid gap-4 sm:grid-cols-2">

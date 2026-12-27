@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { getClinicTodayDateString } from '@/lib/datetime/clinic-timezone'
 import { isIsoDate } from '@/lib/locations/special-hours'
+import { MIN_TOP_UP_CENTS } from '@/lib/partner/credit-rules'
 import { PARTNER_COVERAGES, PARTNER_STATUSES } from '@/lib/partner/types'
 
 const optionalText = (max: number) =>
@@ -136,3 +137,52 @@ export const partnerBookingSchema = z
 export type PartnerBookingInput = z.infer<typeof partnerBookingSchema>
 
 export const partnerCancelSchema = z.object({ reason: z.string().trim().min(3, 'Give a reason').max(500) }).strict()
+
+const reason = z.string().trim().min(3, 'Give a reason').max(500)
+const actualMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Use a month like 2026-12')
+
+export const partnerCreditSchema = z.discriminatedUnion('kind', [
+  // The amount of a monthly payment comes from the partner's settings, never the request.
+  z.object({ kind: z.literal('monthly'), request_key: z.string().uuid(), month: actualMonth, note: optionalText(500) }).strict(),
+  z
+    .object({
+      kind: z.literal('top_up'),
+      request_key: z.string().uuid(),
+      amount_cents: cents.min(MIN_TOP_UP_CENTS, 'The smallest amount that can be added is $1,000'),
+      note: optionalText(500),
+    })
+    .strict(),
+])
+
+export const partnerReasonSchema = z.object({ reason }).strict()
+export const partnerReverseSchema = z.object({ entry_id: z.number().int().positive(), reason }).strict()
+export const partnerMonthSchema = z.object({ month: actualMonth }).strict()
+
+export const partnerLedgerQuerySchema = z
+  .object({
+    from: isoDate.optional(),
+    to: isoDate.optional(),
+    location: z.coerce.number().int().positive().optional(),
+    patient: z.string().trim().max(100).optional(),
+  })
+  .strict()
+
+export const PARTNER_DECISIONS = ['approved', 'patient_pays', 'urgent_care'] as const
+
+export const partnerStaffActionSchema = z.discriminatedUnion('action', [
+  z
+    .object({
+      action: z.literal('decide'),
+      item_key: z.string().trim().min(1).max(200),
+      item_name: z.string().trim().min(1).max(200),
+      decision: z.enum(PARTNER_DECISIONS),
+      approved_by: optionalText(200),
+    })
+    .strict(),
+  z.object({ action: z.literal('move_to_clinic'), reason }).strict(),
+  z.object({ action: z.literal('undo_move'), reason }).strict(),
+  z.object({ action: z.literal('unlink'), reason }).strict(),
+  z.object({ action: z.literal('link'), booking_id: z.number().int().positive(), reason }).strict(),
+])
+
+export type PartnerStaffAction = z.infer<typeof partnerStaffActionSchema>

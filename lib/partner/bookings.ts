@@ -18,6 +18,12 @@ const DB_ERRORS: Record<string, [message: string, status: number]> = {
   PARTNER_SERVICE_NOT_OFFERED: ['This service is not available at this clinic', 400],
   PARTNER_SLOT_TAKEN: ['That time was just taken. Please pick another one.', 409],
   PARTNER_BOOKING_NOT_FOUND: ['Booking not found', 404],
+  PARTNER_BOOKING_CLOSED: ['This partner booking is already closed', 409],
+  PARTNER_VISIT_NOT_LINKABLE: ['This visit cannot be linked. It must be at the same clinic on the same day.', 409],
+  PARTNER_NOTHING_TO_UNDO: ['There is nothing to undo', 409],
+  PARTNER_ALREADY_CHARGED: ['Partner Credit was already charged for this visit. Use Move to clinic, which returns it.', 409],
+  PARTNER_CHARGE_NOT_FOUND: ['That charge was not found', 404],
+  PARTNER_TOP_UP_TOO_SMALL: ['The smallest amount that can be added is $1,000', 400],
   PARTNER_VISIT_STARTED: ['The clinic has already started this visit. Please call the clinic to change it.', 409],
 }
 
@@ -177,15 +183,27 @@ export async function createPartnerBooking(context: PartnerContext, input: Partn
   return Number(data)
 }
 
+export const BOOKING_ROW_SELECT =
+  'id, visit_date, visit_time, first_name, last_name, date_of_birth, phone, reason, status, price_cents, coverage, locations(title), services(title_en, title_es)'
+
+export function toBookingRow({ locations, services, ...row }: Record<string, unknown>): PartnerBookingRow {
+  const service = services as { title_en: string; title_es: string | null } | null
+  return {
+    ...row,
+    visit_time: String(row.visit_time).slice(0, 5),
+    location_title: (locations as { title: string } | null)?.title ?? '',
+    service_title_en: service?.title_en ?? '',
+    service_title_es: service?.title_es ?? null,
+  } as PartnerBookingRow
+}
+
 /** The partner's own bookings, showing only what the partner typed. */
 export async function loadPartnerBookings({ admin, tenantId }: Scope): Promise<PartnerBookingRow[]> {
   const since = addDaysIso(getClinicTodayDateString(), -90)
   const rows = await fetchAllPages((from, to) =>
     admin
       .from('partner_bookings')
-      .select(
-        'id, visit_date, visit_time, first_name, last_name, date_of_birth, phone, reason, status, price_cents, coverage, locations(title), services(title_en, title_es)'
-      )
+      .select(BOOKING_ROW_SELECT)
       .eq('tenant_id', tenantId)
       .gte('visit_date', since)
       .order('visit_date', { ascending: true })
@@ -193,14 +211,5 @@ export async function loadPartnerBookings({ admin, tenantId }: Scope): Promise<P
       .order('id', { ascending: true })
       .range(from, to)
   )
-  return rows.map(({ locations, services, ...row }) => {
-    const service = services as unknown as { title_en: string; title_es: string | null } | null
-    return {
-      ...row,
-      visit_time: String(row.visit_time).slice(0, 5),
-      location_title: (locations as unknown as { title: string } | null)?.title ?? '',
-      service_title_en: service?.title_en ?? '',
-      service_title_es: service?.title_es ?? null,
-    } as PartnerBookingRow
-  })
+  return rows.map(toBookingRow)
 }

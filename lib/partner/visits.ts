@@ -40,3 +40,24 @@ export async function loadPartnerVisits(
     ])
   )
 }
+
+/**
+ * Ordinary visits that may belong to a partner booking: the QR form was close to one but
+ * not certain, so staff decide. Partner name by appointment id, for the last two days.
+ */
+export async function loadPossiblePartnerVisits(admin: SupabaseClient): Promise<Map<number, string>> {
+  const { data, error } = await admin
+    .from('partner_booking_events')
+    .select('details, partner_bookings!inner(status, tenants(name))')
+    .eq('event', 'possible_match')
+    .eq('partner_bookings.status', 'booked')
+    .gte('created_at', new Date(Date.now() - 2 * 86_400_000).toISOString())
+    .limit(500)
+  if (error) throw error
+  return new Map(
+    (data ?? []).map((row) => [
+      Number((row.details as { appointment_id?: number } | null)?.appointment_id),
+      (row.partner_bookings as unknown as { tenants: { name: string } | null }).tenants?.name ?? '',
+    ])
+  )
+}

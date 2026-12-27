@@ -86,7 +86,13 @@ export async function PATCH(request: Request, { params }: { params: { id: string
         tenant_id: tenantId,
         ...patch,
         ...(statusChanging
-          ? { status_reason: reason ?? null, status_changed_at: now, status_changed_by: user.id }
+          ? {
+              status_reason: reason ?? null,
+              status_changed_at: now,
+              status_changed_by: user.id,
+              // Switching a partner back on renews an agreement that had ended.
+              ...(patch.status === 'active' ? { terminated_at: null, credit_expires_on: null } : {}),
+            }
           : {}),
         updated_at: now,
         updated_by: user.id,
