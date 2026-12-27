@@ -90,6 +90,15 @@ const adminNavItems = [
     ),
   },
   {
+    nameKey: 'admin.nav.partners',
+    href: '/admin/partners',
+    icon: (
+      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a4 4 0 00-5-3.87M9 20H4v-2a4 4 0 015-3.87m8 5.87v-2a5 5 0 00-10 0v2m10 0H7m8-13a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
+      </svg>
+    ),
+  },
+  {
     nameKey: 'admin.nav.services',
     href: '/admin/services',
     icon: (
@@ -234,7 +243,8 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           (item.href === '/admin/release-logs' && hasNewReleaseLogs),
         isActive: (pathname: string) =>
           pathname === item.href ||
-          (item.href === '/admin/patients-history' && pathname.startsWith('/admin/patient-file/')),
+          (item.href === '/admin/patients-history' && pathname.startsWith('/admin/patient-file/')) ||
+          (item.href === '/admin/partners' && pathname.startsWith('/admin/partners/')),
       })),
     [t, hasPendingPrescriptions, hasNewReleaseLogs]
   )
@@ -250,11 +260,13 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       {
         title: t('admin.nav.section.administration'),
         items: adminNav.filter((item) =>
-          ['/admin/users', '/admin/signups', '/admin/audit', '/admin/locations', '/admin/services', '/admin/pharmacies', '/admin/forms', '/admin/prescriptions', '/admin/support', '/admin/configurations'].includes(item.href)
+          ['/admin/users', '/admin/signups', '/admin/audit', '/admin/locations', '/admin/partners', '/admin/services', '/admin/pharmacies', '/admin/forms', '/admin/prescriptions', '/admin/support', '/admin/configurations'].includes(item.href) &&
+          // Partner data has no demo copy, so the page is left out of the sample clinic.
+          !(demoOn && item.href === '/admin/partners')
         ),
       },
     ]
-  }, [adminNav, t])
+  }, [adminNav, demoOn, t])
 
   const sidebarBottomItems: SidebarNavItem[] = useMemo(() => {
     const releaseLogs = adminNav.find((item) => item.href === '/admin/release-logs')

@@ -89,6 +89,8 @@ export default function AdminAuditPage() {
   const [search, setSearch] = useState('')
   const [actionFilter, setActionFilter] = useState('')
   const [roleFilter, setRoleFilter] = useState('')
+  const [partnerFilter, setPartnerFilter] = useState('')
+  const [partners, setPartners] = useState<{ id: number; name: string }[]>([])
   const [fromDate, setFromDate] = useState('')
   const [toDate, setToDate] = useState('')
   const [expanded, setExpanded] = useState<string | null>(null)
@@ -110,6 +112,7 @@ export default function AdminAuditPage() {
     if (search) params.set('search', search)
     if (actionFilter) params.set('action', actionFilter)
     if (roleFilter) params.set('role', roleFilter)
+    if (partnerFilter) params.set('tenant_id', partnerFilter)
     if (fromDate) params.set('from', fromDate)
     if (toDate) params.set('to', toDate + 'T23:59:59')
     try {
@@ -121,7 +124,15 @@ export default function AdminAuditPage() {
       // ignore
     }
     setLoading(false)
-  }, [page, search, actionFilter, roleFilter, fromDate, toDate])
+  }, [page, search, actionFilter, roleFilter, partnerFilter, fromDate, toDate])
+
+  // The filter only appears once there is a partner to filter by.
+  useEffect(() => {
+    fetch('/api/admin/partners')
+      .then((res) => (res.ok ? res.json() : { data: [] }))
+      .then((json) => setPartners(json.data ?? []))
+      .catch(() => {})
+  }, [])
 
   useEffect(() => {
     load()
@@ -226,6 +237,24 @@ export default function AdminAuditPage() {
             </option>
           ))}
         </select>
+        {partners.length > 0 ? (
+          <select
+            aria-label={t('admin.audit.all_partners')}
+            value={partnerFilter}
+            onChange={(e) => {
+              setPartnerFilter(e.target.value)
+              setPage(1)
+            }}
+            className="h-9 border border-slate-200 rounded-lg px-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400"
+          >
+            <option value="">{t('admin.audit.all_partners')}</option>
+            {partners.map((partner) => (
+              <option key={partner.id} value={partner.id}>
+                {partner.name}
+              </option>
+            ))}
+          </select>
+        ) : null}
         <label className="flex flex-col gap-0.5">
           <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide px-0.5">
             {t('admin.audit.date_from')}
@@ -256,12 +285,13 @@ export default function AdminAuditPage() {
             className="h-9 border border-slate-200 rounded-lg px-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400"
           />
         </label>
-        {(search || actionFilter || roleFilter || fromDate || toDate) && (
+        {(search || actionFilter || roleFilter || partnerFilter || fromDate || toDate) && (
           <button
             onClick={() => {
               setSearch('')
               setActionFilter('')
               setRoleFilter('')
+              setPartnerFilter('')
               setFromDate('')
               setToDate('')
               setPage(1)

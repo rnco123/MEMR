@@ -2,6 +2,7 @@ import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 import { UserRole, mapRoleToEnum } from './lib/roles'
 import { fetchProfileFields } from './lib/fetch-user-role'
+import { isPartnerLogin } from './lib/partner/is-partner-login'
 import { getSupabasePublishableKey, getSupabaseUrl } from './lib/supabase/keys'
 import { maxRequestBodySizeForPath, validateRequest } from './lib/security/request-validator'
 
@@ -212,6 +213,22 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(redirectUrl)
   }
 
+  // Partner logins have no staff role and only one area. The layout there decides the
+  // rest (two-factor, country, suspension); staff never reach it.
+  const inPartnerArea = normalizedPathname === '/partner' || normalizedPathname.startsWith('/partner/')
+  if (inPartnerArea && userRole) {
+    const redirectUrl = request.nextUrl.clone()
+    redirectUrl.pathname = '/login'
+    redirectUrl.search = ''
+    return NextResponse.redirect(redirectUrl)
+  }
+  if (!inPartnerArea && !userRole && (await isPartnerLogin(supabase))) {
+    const redirectUrl = request.nextUrl.clone()
+    redirectUrl.pathname = '/partner'
+    redirectUrl.search = ''
+    return NextResponse.redirect(redirectUrl)
+  }
+
   // Role-based route protection (matches page-level withRoleProtection)
   const requiredRoles = getRequiredRolesForPath(pathname)
   if (isAuthenticated && requiredRoles !== null) {
@@ -247,5 +264,7 @@ export const config = {
     '/patient-file/:path*',
     '/manage',
     '/manage/:path*',
+    '/partner',
+    '/partner/:path*',
   ],
 }

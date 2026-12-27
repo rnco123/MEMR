@@ -6,6 +6,7 @@ import { resolveAuthenticatedRole } from '@/lib/admin-auth'
 import { getSupabasePublishableKey, getSupabaseUrl } from '@/lib/supabase/keys'
 import { z } from 'zod'
 import { peekRateLimit, recordAttempt, resetRateLimit } from '@/lib/rate-limit'
+import { isPartnerLogin } from '@/lib/partner/is-partner-login'
 import { isTurnstileEnabled, verifyTurnstileToken } from '@/lib/security/turnstile'
 
 export const dynamic = 'force-dynamic'
@@ -128,6 +129,9 @@ export async function POST(request: NextRequest) {
     resetRateLimit(rlKey)
 
     const role = await resolveAuthenticatedRole(supabase, user)
+    // Partner logins have no staff role; the browser only needs to know where to go.
+    // Access itself is decided by requirePartner() on every request.
+    const partner = role === null && (await isPartnerLogin(supabase))
 
     const response = NextResponse.json({
       success: true,
@@ -137,6 +141,7 @@ export async function POST(request: NextRequest) {
         user_metadata: user.user_metadata,
       },
       role,
+      ...(partner ? { partner: true } : {}),
     })
 
     pendingCookies.forEach(({ name, value, options }) => {

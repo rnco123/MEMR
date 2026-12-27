@@ -179,10 +179,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         error?: string
         user?: User
         role?: string | null
+        partner?: boolean
       }
 
       if (!res.ok) {
         return { error: { message: data.error || 'Sign in failed' } }
+      }
+
+      if (data.partner) {
+        // Full page load: the server decides what a partner login may see.
+        window.location.assign('/partner')
+        return { error: null }
       }
 
       const signedInUser = data.user ?? null

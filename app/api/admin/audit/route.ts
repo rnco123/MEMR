@@ -18,6 +18,7 @@ export async function GET(req: NextRequest) {
     const search = searchParams.get('search') ?? ''
     const from = searchParams.get('from') ?? ''
     const to = searchParams.get('to') ?? ''
+    const tenantId = Number(searchParams.get('tenant_id') ?? '')
 
     let query = admin
       .from('audit_logs')
@@ -30,6 +31,7 @@ export async function GET(req: NextRequest) {
 
     if (action) query = query.eq('action', action)
     if (role) query = query.eq('user_role', role)
+    if (Number.isInteger(tenantId) && tenantId > 0) query = query.eq('tenant_id', tenantId)
     if (from) query = query.gte('created_at', from)
     if (to) query = query.lte('created_at', to)
     if (search) {
