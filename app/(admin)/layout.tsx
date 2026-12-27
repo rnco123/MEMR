@@ -22,6 +22,7 @@ import { AuditTracker } from '@/components/AuditTracker'
 import { LoadingSpinner } from '@/components/LoadingSpinner'
 import { maintenanceTickerShellClassName } from '@/lib/maintenance-ticker'
 import { isDemoModeOn, setDemoMode } from '@/lib/demo/demo-mode'
+import { isSuperAdmin } from '@/lib/super-admin'
 
 const adminNavItems = [
   {
@@ -85,6 +86,15 @@ const adminNavItems = [
     icon: (
       <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z" />
+      </svg>
+    ),
+  },
+  {
+    nameKey: 'admin.nav.partners',
+    href: '/admin/partners',
+    icon: (
+      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a4 4 0 00-5-3.87M9 20H4v-2a4 4 0 015-3.87m8 5.87v-2a5 5 0 00-10 0v2m10 0H7m8-13a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
       </svg>
     ),
   },
@@ -209,13 +219,17 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     setDemoOn(isDemoModeOn())
   }, [])
 
+  // Teal header and badge, so it is clear which kind of admin is signed in. Hidden in demo mode.
+  const superAdmin = !demoOn && isSuperAdmin(user)
+
   const displayName =
     profile?.display_name ??
     resolveDisplayName({
       full_name: profile?.full_name,
-      email: profile?.email ?? user?.email,
+      // Until the demo profile loads, fall back to the title, not the real name.
+      email: profile?.email ?? (demoOn ? null : user?.email),
       role: role ?? 'admin',
-      userMetadata: user?.user_metadata,
+      userMetadata: demoOn ? null : user?.user_metadata,
       fallback: 'Administrator',
     })
 
@@ -229,7 +243,8 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           (item.href === '/admin/release-logs' && hasNewReleaseLogs),
         isActive: (pathname: string) =>
           pathname === item.href ||
-          (item.href === '/admin/patients-history' && pathname.startsWith('/admin/patient-file/')),
+          (item.href === '/admin/patients-history' && pathname.startsWith('/admin/patient-file/')) ||
+          (item.href === '/admin/partners' && pathname.startsWith('/admin/partners/')),
       })),
     [t, hasPendingPrescriptions, hasNewReleaseLogs]
   )
@@ -245,11 +260,13 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       {
         title: t('admin.nav.section.administration'),
         items: adminNav.filter((item) =>
-          ['/admin/users', '/admin/signups', '/admin/audit', '/admin/locations', '/admin/services', '/admin/pharmacies', '/admin/forms', '/admin/prescriptions', '/admin/support', '/admin/configurations'].includes(item.href)
+          ['/admin/users', '/admin/signups', '/admin/audit', '/admin/locations', '/admin/partners', '/admin/services', '/admin/pharmacies', '/admin/forms', '/admin/prescriptions', '/admin/support', '/admin/configurations'].includes(item.href) &&
+          // Partner data has no demo copy, so the page is left out of the sample clinic.
+          !(demoOn && item.href === '/admin/partners')
         ),
       },
     ]
-  }, [adminNav, t])
+  }, [adminNav, demoOn, t])
 
   const sidebarBottomItems: SidebarNavItem[] = useMemo(() => {
     const releaseLogs = adminNav.find((item) => item.href === '/admin/release-logs')
@@ -378,7 +395,11 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   return (
     <div className={`flex flex-col overflow-hidden bg-[#f6f2ff] ${maintenanceTickerShellClassName()}`}>
-      <header className="bg-[#fdfbff] border-b border-purple-100 sticky top-0 z-40">
+      <header
+        className={`sticky top-0 z-40 border-b ${
+          superAdmin ? 'bg-teal-50 border-teal-300' : 'bg-[#fdfbff] border-purple-100'
+        }`}
+      >
         <div className="px-4 sm:px-6 lg:px-8">
           <div className="flex justify-between items-center gap-2 h-16 min-h-[4rem]">
             <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
@@ -389,8 +410,12 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               />
               <Link href="/admin" className="flex min-w-0 items-center gap-2 sm:gap-3 shrink-0">
                 <BrandLogo variant="header" className="shadow-md !py-1" />
-                <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-purple-100 text-purple-700">
-                  {t('admin.badge')}
+                <span
+                  className={`items-center gap-1.5 whitespace-nowrap px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                    superAdmin ? 'inline-flex bg-teal-700 text-white' : 'hidden sm:inline-flex bg-purple-100 text-purple-700'
+                  }`}
+                >
+                  {t(superAdmin ? 'admin.super_badge' : 'admin.badge')}
                 </span>
               </Link>
             </div>
@@ -453,7 +478,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           homeHref="/admin"
           user={{
             name: displayName,
-            subtitle: t('admin.administrator'),
+            subtitle: t(superAdmin ? 'admin.super_badge' : 'admin.administrator'),
             avatarId: profile?.avatar_id,
             avatarUrl: profile?.avatar_url,
             profileHref: '/admin/profile',

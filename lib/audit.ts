@@ -45,6 +45,8 @@ export type AuditAction =
   | 'i693_workflow_updated'
   | 'user_updated'
   | 'password_changed'
+  | 'partner_access_denied'
+  | 'two_factor_verified'
 
 export type ResourceType =
   | 'patient'

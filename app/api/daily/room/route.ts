@@ -1,3 +1,4 @@
+import { isPartnerAuthUser } from '@/lib/partner/marker'
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import * as Sentry from '@sentry/nextjs'
@@ -24,7 +25,7 @@ async function getUserFromRequest(request: Request): Promise<{ user: { id: strin
       global: { headers: { Authorization: `Bearer ${token}` } },
     })
     const { data: { user }, error } = await supabase.auth.getUser()
-    if (!error && user) return { user }
+    if (!error && user && !isPartnerAuthUser(user)) return { user }
   }
 
   // M-04b: Use getUser() for verified server-side auth.

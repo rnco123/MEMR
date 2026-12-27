@@ -5,7 +5,7 @@ import { withRoleProtection } from '@/lib/hoc/withRoleProtection'
 import { UserRole } from '@/lib/roles'
 import { LoadingSpinner } from '@/components/LoadingSpinner'
 import { useT } from '@/lib/i18n'
-import type { TenantRow } from '@/lib/tenants/types'
+import { clinicTenants, type TenantRow } from '@/lib/tenants/types'
 import { formatClinicDateTimeForLanguage } from '@/lib/datetime/clinic-timezone'
 import { toast } from 'sonner'
 import { ConsentFormHtmlEditor } from '@/components/ConsentFormHtmlEditor'
@@ -90,7 +90,7 @@ function AdminFormsPage() {
     const res = await fetch('/api/admin/tenants', { credentials: 'include' })
     const json = await res.json()
     if (!res.ok) throw new Error(json.error || 'Failed to load tenants')
-    const list = (json.data ?? []) as TenantRow[]
+    const list = clinicTenants((json.data ?? []) as TenantRow[])
     setTenants(list)
     if (list.length > 0) {
       setTenantId(list[0]!.id)

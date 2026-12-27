@@ -1,3 +1,4 @@
+import { isPartnerAuthUser } from '@/lib/partner/marker'
 import { createClient } from '@supabase/supabase-js'
 import { createClient as createServerClient } from '@/lib/supabase/server'
 import { config } from '@/lib/config'
@@ -14,7 +15,7 @@ export async function getUserFromRequest(request: Request): Promise<{ id: string
       data: { user },
       error,
     } = await supabase.auth.getUser()
-    if (!error && user) return user
+    if (!error && user && !isPartnerAuthUser(user)) return user
   }
 
   const supabaseServer = await createServerClient()

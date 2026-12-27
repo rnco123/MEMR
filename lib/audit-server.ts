@@ -16,7 +16,9 @@ export async function logAuditEvent(
   action: AuditAction,
   resourceType: ResourceType,
   resourceId?: string | number,
-  metadata?: AuditLogMetadata
+  metadata?: AuditLogMetadata,
+  /** Partner tenant this entry is about, so the audit page can filter by it. */
+  tenantId?: number
 ): Promise<void> {
   try {
     const supabase = await createClient()
@@ -60,6 +62,7 @@ export async function logAuditEvent(
       user_agent: userAgent,
       page_url: pageUrl,
       metadata: metadata || null,
+      ...(tenantId === undefined ? {} : { tenant_id: tenantId }),
     })
 
     if (error && process.env.NODE_ENV === 'development') {

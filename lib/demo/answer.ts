@@ -1,12 +1,12 @@
 import { DEMO_ROUTES } from '@/lib/demo/fixtures'
-import { DEMO_ROLE_STAFF_UID, DEMO_STAFF } from '@/lib/demo/fixtures/base'
+import { DEMO_ADMIN, DEMO_ROLE_STAFF_UID, DEMO_STAFF } from '@/lib/demo/fixtures/base'
 import { DEMO_NOT_AVAILABLE, DEMO_WRITE_BLOCKED, getDemoRole } from '@/lib/demo/demo-mode'
 import { nextDemoId } from '@/lib/demo/store'
 
 /**
  * Requests that keep going to the server in demo mode: sign-in, staff chat,
- * avatars, the audit trail and health. The admin's own profile goes through too,
- * except while viewing as the demo doctor or nurse (see demoProfile).
+ * avatars, the audit trail and health. The profile is the exception: it is always
+ * fictional, so the real admin's name never shows (see demoProfile).
  * /api/me/locations is answered from the fixtures so location filters list the
  * demo clinics.
  */
@@ -21,10 +21,20 @@ function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 }
 
-/** The profile the app loads its role from, so the whole UI follows the demo role. */
-function demoProfile(): Response | null {
+/** The profile the app loads its name and role from, so the whole UI follows the demo role. */
+function demoProfile(): Response {
   const staff = demoStaffMember()
-  if (!staff) return null
+  if (!staff) {
+    return json({
+      avatar_id: null,
+      avatar_url: null,
+      ...DEMO_ADMIN,
+      role: 'admin',
+      display_name: DEMO_ADMIN.full_name,
+      npi: null,
+      compliance_access: true,
+    })
+  }
   return json({
     avatar_id: null,
     avatar_url: null,
@@ -41,7 +51,8 @@ function demoProfile(): Response | null {
 export function answerDemoRequest(method: string, url: URL, body: unknown): Response | null {
   if (url.pathname === '/api/me/profile') {
     if (method === 'GET') return demoProfile()
-    if (getDemoRole() !== 'admin') return json({ error: DEMO_WRITE_BLOCKED, code: 'DEMO_MODE' }, 403)
+    // Saving would write the demo name onto the admin's real account.
+    return json({ error: DEMO_WRITE_BLOCKED, code: 'DEMO_MODE' }, 403)
   }
   if (PASS_THROUGH.some((re) => re.test(url.pathname))) return null
 

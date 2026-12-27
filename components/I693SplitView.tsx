@@ -772,7 +772,7 @@ export function I693SplitView({
               <button
                 type="button"
                 onClick={resetZoom}
-                disabled={viewMode === 'contain'}
+                disabled={viewMode === 'fit'}
                 className="inline-flex h-7 items-center justify-center rounded-lg border border-slate-200 px-2 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-40"
                 title={t('i693.splitview_zoom_reset')}
                 aria-label={t('i693.splitview_zoom_reset')}

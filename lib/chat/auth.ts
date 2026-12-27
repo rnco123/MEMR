@@ -1,3 +1,4 @@
+import { isPartnerAuthUser } from '@/lib/partner/marker'
 import { createClient } from '@/lib/supabase/server'
 import { getSupabasePublishableKey, getSupabaseUrl } from '@/lib/supabase/keys'
 import { NextRequest } from 'next/server'
@@ -26,19 +27,17 @@ export async function getUserFromCustomCookie(request: NextRequest): Promise<Use
       global: { headers: { Authorization: `Bearer ${token}` } },
     })
     const { data: { user }, error } = await supabase.auth.getUser()
-    if (!error && user) return user
+    if (!error && user && !isPartnerAuthUser(user)) return user
   } catch {
     /* ignore */
   }
   return null
 }
 
-/** Resolve current user from session, getUser(), or legacy cookie. */
+/** Resolve the verified current user from the session or the legacy cookie. */
 export async function resolveChatUser(request: NextRequest): Promise<User | null> {
   const supabase = await createClient()
-  const { data: { session } } = await supabase.auth.getSession()
-  if (session?.user) return session.user
-
+  // Never use getSession().user here: it is read from the cookie without verification.
   const { data: { user: fromGetUser } } = await supabase.auth.getUser()
   if (fromGetUser) return fromGetUser
 
