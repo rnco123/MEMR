@@ -287,6 +287,9 @@ export default function AdminUsersPage() {
     return () => document.removeEventListener('pointerdown', onPointerDown)
   }, [locationFilterOpen])
 
+  /** A clinic manager keeps their role, so the role and clinical fields are not shown. */
+  const editingManager = editUser?.role === 'clinic_manager'
+
   const patchUser = async (body: Record<string, unknown>) => {
     const res = await fetch('/api/admin/users', {
       method: 'PATCH',
@@ -331,12 +334,14 @@ export default function AdminUsersPage() {
         uid: editUser.uid,
         full_name: editName.trim(),
         email: editEmail.trim().toLowerCase(),
-        role: editRole,
         active: editActive,
-        ...(editRole === 'doctor'
-          ? { compliance_access: editComplianceAccess }
-          : { compliance_access: false }),
-        ...(isPhysicianRole(editRole) ? { npi: editNpi.trim() || null } : {}),
+        ...(editingManager
+          ? {}
+          : {
+              role: editRole,
+              compliance_access: editRole === 'doctor' ? editComplianceAccess : false,
+              ...(isPhysicianRole(editRole) ? { npi: editNpi.trim() || null } : {}),
+            }),
       })
       toast.success(t('admin.users.updated', { name: userLabel(editUser) }))
       setEditUser(null)
@@ -863,31 +868,33 @@ export default function AdminUsersPage() {
                   className={INPUT_CLASS}
                 />
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  {t('admin.users.role')}
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  {ROLE_OPTIONS.map(opt => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => {
-                        setEditRole(opt.value)
-                        if (opt.value !== 'doctor') setEditComplianceAccess(false)
-                      }}
-                      className={`py-2 rounded-lg border text-sm font-medium ${
-                        editRole === opt.value
-                          ? 'bg-purple-600 border-purple-600 text-white'
-                          : 'border-slate-200 text-slate-600'
-                      }`}
-                    >
-                      {t(opt.labelKey)}
-                    </button>
-                  ))}
+              {!editingManager && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    {t('admin.users.role')}
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {ROLE_OPTIONS.map(opt => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => {
+                          setEditRole(opt.value)
+                          if (opt.value !== 'doctor') setEditComplianceAccess(false)
+                        }}
+                        className={`py-2 rounded-lg border text-sm font-medium ${
+                          editRole === opt.value
+                            ? 'bg-purple-600 border-purple-600 text-white'
+                            : 'border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {t(opt.labelKey)}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-              {isPhysicianRole(editRole) && (
+              )}
+              {!editingManager && isPhysicianRole(editRole) && (
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">
                     {t('admin.users.npi')}
@@ -915,7 +922,7 @@ export default function AdminUsersPage() {
                 />
                 {t('admin.users.active_account')}
               </label>
-              {editRole === 'doctor' && (
+              {!editingManager && editRole === 'doctor' && (
                 <label className="flex items-start gap-2 text-sm text-slate-700 cursor-pointer">
                   <input
                     type="checkbox"

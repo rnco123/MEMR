@@ -269,8 +269,18 @@ export async function PATCH(req: NextRequest) {
     if (!targetProfile) throw new ValidationError('User not found')
     if (targetProfile.role === 'admin') throw new ValidationError('Admin accounts cannot be edited here')
 
+    // A clinic manager's login can be managed here, but the role is only given by approving a
+    // clinic signup, and their locations follow from their clinic.
+    const isClinicManager = targetProfile.role === UserRole.CLINIC_MANAGER
+    if (isClinicManager && role !== undefined) {
+      throw new ValidationError('A clinic manager role cannot be changed here')
+    }
+    if (isClinicManager && location_ids !== undefined) {
+      throw new ValidationError('A clinic manager always has every location of their clinic')
+    }
+
     const nextRole = (role ?? targetProfile.role) as z.infer<typeof adminStaffRoleSchema>
-    if (!adminStaffRoleSchema.safeParse(nextRole).success) {
+    if (!isClinicManager && !adminStaffRoleSchema.safeParse(nextRole).success) {
       throw new ValidationError('Role must be doctor, fnp, pa, or nurse')
     }
 
@@ -363,12 +373,14 @@ export async function PATCH(req: NextRequest) {
       }
     }
 
+    // Clinic managers are not clinical staff, so they never get a doctor or nurse record.
     if (
-      full_name !== undefined ||
-      email !== undefined ||
-      role !== undefined ||
-      location_ids !== undefined ||
-      parsedNpi !== undefined
+      !isClinicManager &&
+      (full_name !== undefined ||
+        email !== undefined ||
+        role !== undefined ||
+        location_ids !== undefined ||
+        parsedNpi !== undefined)
     ) {
       await syncStaffRecord(admin, uid, nextRole, nextName, nextEmail, {
         ...(location_ids !== undefined
