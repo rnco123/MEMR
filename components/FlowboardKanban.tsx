@@ -6,6 +6,7 @@ import { translateEncounterStatus } from '@/lib/encounter-status-i18n'
 import { useT } from '@/lib/i18n'
 import { flowboardServiceTitle } from '@/lib/flowboard/service-title'
 import { PatientSourceBadge } from '@/components/PatientSourceBadge'
+import { PartnerVisitBadge, PartnerVisitReason } from '@/components/partner/PartnerVisitBadge'
 
 export type FlowboardKanbanAppointment = {
   id: number
@@ -18,6 +19,7 @@ export type FlowboardKanbanAppointment = {
   location_tenant_id?: number | null
   encounter_status?: string | null
   encounter_id?: number | null
+  partner?: { name: string; reason: string }
   assigned_doctor?: { full_name: string } | null
   patient?: {
     first_name: string
@@ -313,9 +315,11 @@ function KanbanCard({
           <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
             <p className="text-[10px] text-slate-400 font-mono">ID {appointment.patient_id}</p>
             <PatientSourceBadge source={appointment.patient?.created_by_source} />
+            <PartnerVisitBadge partner={appointment.partner} />
           </div>
         </div>
       </div>
+      <PartnerVisitReason partner={appointment.partner} />
 
       <div className="space-y-1 text-[11px] text-slate-600 mb-2.5">
         <div className="flex items-center gap-1.5">

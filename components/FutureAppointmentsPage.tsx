@@ -27,6 +27,7 @@ import { LocationFilterSelect } from '@/components/LocationFilterSelect'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { NurseAddEncounterModal } from '@/components/NurseAddEncounterModal'
 import { PatientSourceBadge } from '@/components/PatientSourceBadge'
+import { PartnerVisitBadge, PartnerVisitReason } from '@/components/partner/PartnerVisitBadge'
 import { formatDobShort } from '@/lib/datetime/date-input'
 import { translateEncounterStatus } from '@/lib/encounter-status-i18n'
 import { getStatusInfo, type EncounterStatus } from '@/lib/encounter-status'
@@ -44,6 +45,7 @@ type AppointmentRow = {
   location_title?: string | null
   created_at?: string
   activity_at?: string
+  partner?: { name: string; reason: string }
   patient?: {
     id: number
     first_name: string
@@ -406,7 +408,9 @@ function FutureAppointmentsPageInner() {
                               {appointment.patient?.first_name} {appointment.patient?.last_name}
                             </span>
                             <PatientSourceBadge source={appointment.patient?.created_by_source} />
+                            <PartnerVisitBadge partner={appointment.partner} />
                           </p>
+                          <PartnerVisitReason partner={appointment.partner} />
                           <p className="text-xs text-slate-500 mt-0.5">
                             {formatDobShort(appointment.patient?.date_of_birth) ?? '—'}
                           </p>

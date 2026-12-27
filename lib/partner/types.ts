@@ -62,3 +62,48 @@ export function partnerActivationBlocker(
   if (allowedLocationCount === 0) return 'locations'
   return null
 }
+
+export const PARTNER_COVERAGES = ['covered', 'approval', 'patient_pays', 'urgent_care'] as const
+export type PartnerCoverage = (typeof PARTNER_COVERAGES)[number]
+
+export type PartnerPrice = {
+  id: number
+  service_id: number
+  price_cents: number
+  coverage: PartnerCoverage
+  offered: boolean
+  created_at: string
+}
+
+export type PartnerOptions = {
+  /** False when there is no credit left. */
+  can_book: boolean
+  locations: { id: number; title: string; address: string | null }[]
+  services: {
+    id: number
+    title_en: string
+    title_es: string | null
+    price_cents: number
+    coverage: PartnerCoverage
+    location_ids: number[]
+  }[]
+}
+
+export type PartnerBookingStatus = 'booked' | 'arrived' | 'cancelled' | 'not_used'
+
+export type PartnerBookingRow = {
+  id: number
+  visit_date: string
+  visit_time: string
+  first_name: string
+  last_name: string
+  date_of_birth: string
+  phone: string
+  reason: string
+  status: PartnerBookingStatus
+  price_cents: number
+  coverage: PartnerCoverage
+  location_title: string
+  service_title_en: string
+  service_title_es: string | null
+}

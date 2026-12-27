@@ -1,5 +1,7 @@
 import { z } from 'zod'
-import { PARTNER_STATUSES } from '@/lib/partner/types'
+import { getClinicTodayDateString } from '@/lib/datetime/clinic-timezone'
+import { isIsoDate } from '@/lib/locations/special-hours'
+import { PARTNER_COVERAGES, PARTNER_STATUSES } from '@/lib/partner/types'
 
 const optionalText = (max: number) =>
   z
@@ -77,3 +79,60 @@ export const partnerUserPatchSchema = z
   .refine((value) => Object.entries(value).some(([key, v]) => key !== 'uid' && v !== undefined), {
     message: 'At least one field to update is required',
   })
+
+export const partnerPricesSchema = z
+  .object({
+    prices: z
+      .array(
+        z
+          .object({
+            service_id: z.number().int().positive(),
+            price_cents: cents,
+            coverage: z.enum(PARTNER_COVERAGES),
+            offered: z.boolean(),
+          })
+          .strict()
+      )
+      .min(1)
+      .max(200)
+      .refine((rows) => new Set(rows.map((row) => row.service_id)).size === rows.length, {
+        message: 'Each service can appear only once',
+      }),
+  })
+  .strict()
+
+const isoDate = z.string().refine(isIsoDate, 'Enter a valid date')
+const personName = z.string().trim().min(1, 'Required').max(100)
+
+export const partnerBookingSchema = z
+  .object({
+    /** Made once per form, so pressing Book twice cannot book twice. */
+    request_key: z.string().uuid(),
+    location_id: z.number().int().positive(),
+    service_id: z.number().int().positive(),
+    date: isoDate,
+    time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Pick a time'),
+    first_name: personName,
+    last_name: personName,
+    date_of_birth: isoDate.refine(
+      (value) => value >= '1900-01-01' && value <= getClinicTodayDateString(),
+      'Enter a valid date of birth'
+    ),
+    sex: z.enum(['female', 'male', 'other']),
+    phone: z
+      .string()
+      .transform((value) => value.replace(/\D/g, '').replace(/^1(?=\d{10}$)/, ''))
+      .refine((digits) => /^[2-9]\d{9}$/.test(digits), 'Enter a 10-digit US phone number')
+      .transform((digits) => `+1${digits}`),
+    email: z
+      .union([z.literal(''), email])
+      .nullable()
+      .transform((value) => value || null)
+      .optional(),
+    reason: z.string().trim().min(3, 'Say why the member is coming').max(500),
+  })
+  .strict()
+
+export type PartnerBookingInput = z.infer<typeof partnerBookingSchema>
+
+export const partnerCancelSchema = z.object({ reason: z.string().trim().min(3, 'Give a reason').max(500) }).strict()

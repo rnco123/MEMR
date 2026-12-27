@@ -30,6 +30,7 @@ import { SmartPatientSearchInput } from '@/components/SmartPatientSearchInput'
 import { appointmentMatchesParsedPatientSearch } from '@/lib/flowboard/appointment-search-filter'
 import { usePatientSearchParse } from '@/lib/hooks/use-patient-search-parse'
 import { formatDobShort } from '@/lib/datetime/date-input'
+import { PartnerVisitBadge, PartnerVisitReason } from '@/components/partner/PartnerVisitBadge'
 import { flowboardServiceTitle } from '@/lib/flowboard/service-title'
 import { compareActivityDesc } from '@/lib/flowboard/activity-sort'
 
@@ -427,6 +428,8 @@ export function FlowboardBoard({ endpoint, readOnly = false }: FlowboardBoardPro
                             ? `${appointment.patient.first_name} ${appointment.patient.last_name}`
                             : t('flow.unknown_patient')}
                         </h3>
+                        <PartnerVisitBadge partner={appointment.partner} />
+                        <PartnerVisitReason partner={appointment.partner} />
                         {appointment.patient?.email && (
                           <p className="text-[11px] text-slate-500">{appointment.patient.email}</p>
                         )}

@@ -22,6 +22,7 @@ import { SmartPatientSearchInput } from '@/components/SmartPatientSearchInput'
 import { appointmentMatchesParsedPatientSearch } from '@/lib/flowboard/appointment-search-filter'
 import { usePatientSearchParse } from '@/lib/hooks/use-patient-search-parse'
 import { FlowboardKanban } from '@/components/FlowboardKanban'
+import { PartnerVisitBadge, PartnerVisitReason } from '@/components/partner/PartnerVisitBadge'
 import {
   FlowboardFilterField,
   FlowboardFilterToolbar,
@@ -62,6 +63,7 @@ interface Appointment {
   encounter_id?: number
   location_id?: number | null
   location_title?: string | null
+  partner?: { name: string; reason: string }
   assigned_doctor?: {
     id: number
     full_name: string
@@ -830,6 +832,8 @@ function NurseFlowboardPage() {
                             ? `${appointment.patient.first_name} ${appointment.patient.last_name}`
                             : t('flow.unknown_patient')}
                         </h3>
+                        <PartnerVisitBadge partner={appointment.partner} />
+                        <PartnerVisitReason partner={appointment.partner} />
                         <p className="text-slate-400 text-xs font-mono">
                           {t('common.id')}: {appointment.patient_id}
                         </p>

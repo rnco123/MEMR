@@ -7,6 +7,7 @@ import {
   type LocationScope,
 } from '@/lib/locations/scope'
 import { isFutureFlowboardRow } from '@/lib/locations/flowboard-data'
+import { loadPartnerVisits } from '@/lib/partner/visits'
 
 export type MoveAppointmentToFlowboardResult = {
   appointment_id: number
@@ -26,7 +27,7 @@ export async function moveAppointmentToFlowboardToday(
 
   const { data: appointment, error: apptErr } = await admin
     .from('appointments')
-    .select('id, patient_id, appointment_date, appointment_time, location_id')
+    .select('id, patient_id, appointment_date, appointment_time, location_id, booked_via')
     .eq('id', appointmentId)
     .maybeSingle()
 
@@ -43,10 +44,10 @@ export async function moveAppointmentToFlowboardToday(
     .eq('id', appointment.patient_id)
     .maybeSingle()
 
-  const effectiveLocationId = resolveEffectiveLocationId(
-    patient?.location_id,
-    appointment.location_id
-  )
+  const partnerVisit = (await loadPartnerVisits(admin, [appointment])).get(appointment.id)
+  if (partnerVisit?.status === 'cancelled') throw new ValidationError('This visit was cancelled')
+  const effectiveLocationId =
+    partnerVisit?.location_id ?? resolveEffectiveLocationId(patient?.location_id, appointment.location_id)
 
   if (!isAllowedByLocationScope(scope, effectiveLocationId)) {
     throw new AuthorizationError()

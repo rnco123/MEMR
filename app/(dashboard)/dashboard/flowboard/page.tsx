@@ -16,6 +16,7 @@ import {
 import { translateEncounterStatus } from '@/lib/encounter-status-i18n'
 import { EncounterDetailModal } from '@/components/EncounterDetailModal'
 import { FlowboardKanban } from '@/components/FlowboardKanban'
+import { PartnerVisitBadge, PartnerVisitReason } from '@/components/partner/PartnerVisitBadge'
 import {
   FlowboardFilterField,
   FlowboardFilterToolbar,
@@ -78,6 +79,7 @@ interface Appointment {
   ready_for_doctor_at?: string | null
   location_id?: number | null
   location_title?: string | null
+  partner?: { name: string; reason: string }
   patient?: {
     id: number
     first_name: string
@@ -702,6 +704,8 @@ function FlowboardPage() {
                             ? `${appointment.patient.first_name} ${appointment.patient.last_name}`
                             : t('flow.unknown_patient')}
                         </h3>
+                        <PartnerVisitBadge partner={appointment.partner} />
+                        <PartnerVisitReason partner={appointment.partner} />
                         {appointment.patient?.email && (
                           <p className="text-xs text-slate-500">{appointment.patient.email}</p>
                         )}
@@ -865,6 +869,8 @@ function FlowboardPage() {
                             : t('flow.unknown_patient')}
                         </p>
                         <p className="text-xs text-slate-500 mt-0.5">{t('common.dob')}: {formatDob(appointment.patient?.date_of_birth) ?? '—'}</p>
+                        <PartnerVisitBadge partner={appointment.partner} />
+                        <PartnerVisitReason partner={appointment.partner} />
                       </div>
                       {appointment.encounter_status && (
                         <span className={`shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${

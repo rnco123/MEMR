@@ -5,6 +5,7 @@ import { useParams } from 'next/navigation'
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { LoadingSpinner } from '@/components/LoadingSpinner'
+import { PartnerPricesCard } from '@/components/partner/admin/PartnerPricesCard'
 import { PartnerUsersCard } from '@/components/partner/admin/PartnerUsersCard'
 import { BUTTON, Card, Field, INPUT, PRIMARY, sendJson } from '@/components/partner/admin/ui'
 import { withRoleProtection } from '@/lib/hoc/withRoleProtection'
@@ -238,6 +239,8 @@ function AdminPartnerPage() {
           {t('common.save')}
         </button>
       </Card>
+
+      <PartnerPricesCard url={`${url}/prices`} canEdit={!locked} />
 
       <PartnerUsersCard url={`${url}/users`} users={data.users} onChange={(users) => setData({ ...data, users })} />
     </div>
