@@ -102,6 +102,27 @@ export const partnerPricesSchema = z
   })
   .strict()
 
+export const partnerProductPricesSchema = z
+  .object({
+    prices: z
+      .array(
+        z
+          .object({
+            product_id: z.number().int().positive(),
+            price_cents: cents,
+            coverage: z.enum(PARTNER_COVERAGES),
+            offered: z.boolean(),
+          })
+          .strict()
+      )
+      .min(1)
+      .max(500)
+      .refine((rows) => new Set(rows.map((row) => row.product_id)).size === rows.length, {
+        message: 'Each product can appear only once',
+      }),
+  })
+  .strict()
+
 const isoDate = z.string().refine(isIsoDate, 'Enter a valid date')
 const personName = z.string().trim().min(1, 'Required').max(100)
 

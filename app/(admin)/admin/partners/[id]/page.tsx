@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import { LoadingSpinner } from '@/components/LoadingSpinner'
 import { PartnerCreditCard } from '@/components/partner/admin/PartnerCreditCard'
 import { PartnerPricesCard } from '@/components/partner/admin/PartnerPricesCard'
+import { PartnerProductPricesCard } from '@/components/partner/admin/PartnerProductPricesCard'
 import { PartnerUsersCard } from '@/components/partner/admin/PartnerUsersCard'
 import { BUTTON, Card, Field, INPUT, PRIMARY, sendJson } from '@/components/partner/admin/ui'
 import { withRoleProtection } from '@/lib/hoc/withRoleProtection'
@@ -251,6 +252,8 @@ function AdminPartnerPage() {
       </Card>
 
       <PartnerPricesCard url={`${url}/prices`} canEdit={!locked} />
+
+      <PartnerProductPricesCard url={`${url}/product-prices`} canEdit={!locked} />
 
       <PartnerUsersCard url={`${url}/users`} users={data.users} onChange={(users) => setData({ ...data, users })} />
     </div>

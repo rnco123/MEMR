@@ -75,6 +75,9 @@ export type PartnerPrice = {
   created_at: string
 }
 
+/** The partner's price for one unit of a product sold at the front desk. */
+export type PartnerProductPrice = Omit<PartnerPrice, 'service_id'> & { product_id: number; product_name: string }
+
 export type PartnerOptions = {
   /** False when there is no credit left. */
   can_book: boolean
