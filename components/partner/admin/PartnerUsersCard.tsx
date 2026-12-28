@@ -82,18 +82,6 @@ export function PartnerUsersCard({
                 >
                   {t('partners.edit_countries')}
                 </button>
-                <button
-                  type="button"
-                  className={BUTTON}
-                  disabled={busy}
-                  onClick={() => {
-                    if (window.confirm(t('partners.reset_2fa_confirm', { name: user.full_name }))) {
-                      void send('PATCH', { uid: user.uid, reset_two_factor: true })
-                    }
-                  }}
-                >
-                  {t('partners.reset_2fa')}
-                </button>
                 <button type="button" className={BUTTON} disabled={busy} onClick={() => send('PATCH', { uid: user.uid, active: !user.active })}>
                   {t(user.active ? 'partners.deactivate' : 'partners.reactivate')}
                 </button>

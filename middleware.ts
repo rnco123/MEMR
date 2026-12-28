@@ -213,20 +213,14 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(redirectUrl)
   }
 
-  // Partner logins have no staff role and only one area. The layout there decides the
-  // rest (two-factor, country, suspension); staff never reach it.
-  const inPartnerArea = normalizedPathname === '/partner' || normalizedPathname.startsWith('/partner/')
-  if (inPartnerArea && userRole) {
+  // Partner logins work only in the MCM portal. A session left from before is dropped here.
+  if (!userRole && (await isPartnerLogin(supabase))) {
     const redirectUrl = request.nextUrl.clone()
     redirectUrl.pathname = '/login'
     redirectUrl.search = ''
-    return NextResponse.redirect(redirectUrl)
-  }
-  if (!inPartnerArea && !userRole && (await isPartnerLogin(supabase))) {
-    const redirectUrl = request.nextUrl.clone()
-    redirectUrl.pathname = '/partner'
-    redirectUrl.search = ''
-    return NextResponse.redirect(redirectUrl)
+    const signedOut = NextResponse.redirect(redirectUrl)
+    for (const { name } of request.cookies.getAll()) if (name.startsWith('sb-')) signedOut.cookies.delete(name)
+    return signedOut
   }
 
   // Role-based route protection (matches page-level withRoleProtection)
@@ -264,7 +258,5 @@ export const config = {
     '/patient-file/:path*',
     '/manage',
     '/manage/:path*',
-    '/partner',
-    '/partner/:path*',
   ],
 }

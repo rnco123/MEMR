@@ -19,8 +19,8 @@ export async function createClient() {
   return client
 }
 
-/** Any signed-in user, partners included. Only for lib/partner and /api/partner. */
-export async function createSessionClient() {
+/** Any signed-in user, partners included; createClient() refuses those. */
+async function createSessionClient() {
   const cookieStore = await cookies()
 
   return createServerClient(

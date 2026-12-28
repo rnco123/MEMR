@@ -129,9 +129,11 @@ export async function POST(request: NextRequest) {
     resetRateLimit(rlKey)
 
     const role = await resolveAuthenticatedRole(supabase, user)
-    // Partner logins have no staff role; the browser only needs to know where to go.
-    // Access itself is decided by requirePartner() on every request.
-    const partner = role === null && (await isPartnerLogin(supabase))
+    // Partner logins work only in the MCM portal. No cookie is set, so nobody is signed in here.
+    if (role === null && (await isPartnerLogin(supabase))) {
+      await supabase.auth.signOut({ scope: 'local' })
+      return NextResponse.json({ error: 'This login works on the MCM portal, not here.' }, { status: 403 })
+    }
 
     const response = NextResponse.json({
       success: true,
@@ -141,7 +143,6 @@ export async function POST(request: NextRequest) {
         user_metadata: user.user_metadata,
       },
       role,
-      ...(partner ? { partner: true } : {}),
     })
 
     pendingCookies.forEach(({ name, value, options }) => {

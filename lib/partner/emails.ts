@@ -12,7 +12,7 @@ export type PartnerEmail = { subject: string; html: string; text: string }
 const date = (iso: string) => formatClinicDateOnly(iso, 'en')
 const monthName = (month: string) =>
   new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })
-const SIGN_IN = 'Sign in to MyClinicMD to see the patient for each visit.'
+const SIGN_IN = 'Sign in to the MyClinicMD portal to see the patient for each visit.'
 
 function compose(subject: string, intro: string[], rows: [string, string][], outro: string[]): PartnerEmail {
   const paragraph = (value: string) => `<p>${escapeHtml(value)}</p>`

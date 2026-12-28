@@ -46,7 +46,7 @@ function SignupCard({ row, onChanged }: { row: SignupRequestRow; onChanged: () =
   const [draft, setDraft] = useState<SignupRequestFields>(() => pickFields(row))
   const [rejecting, setRejecting] = useState(false)
   const [note, setNote] = useState('')
-  const [busy, setBusy] = useState<null | 'save' | 'approve' | 'reject'>(null)
+  const [busy, setBusy] = useState<null | 'save' | 'approve' | 'partner' | 'reject'>(null)
 
   const fmt = (iso: string) =>
     new Date(iso).toLocaleString(language === 'es' ? 'es-US' : 'en-US', { dateStyle: 'medium', timeStyle: 'short' })
@@ -81,17 +81,19 @@ function SignupCard({ row, onChanged }: { row: SignupRequestRow; onChanged: () =
     }
   }
 
-  const act = async (kind: 'approve' | 'reject') => {
+  const act = async (kind: 'approve' | 'partner' | 'reject') => {
     setBusy(kind)
     try {
-      const res = await fetch(`/api/admin/signup-requests/${row.id}/${kind}`, {
+      const res = await fetch(`/api/admin/signup-requests/${row.id}/${kind === 'reject' ? 'reject' : 'approve'}`, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(kind === 'reject' && note.trim() ? { note: note.trim() } : {}),
+        body: JSON.stringify(
+          kind === 'partner' ? { tenant_type: 'partner' } : kind === 'reject' && note.trim() ? { note: note.trim() } : {}
+        ),
       })
       if (!res.ok) throw new Error(await readError(res))
-      toast.success(t(kind === 'approve' ? 'admin.signups.approved_toast' : 'admin.signups.rejected_toast'))
+      toast.success(t(`admin.signups.${kind === 'approve' ? 'approved' : kind === 'partner' ? 'partner' : 'rejected'}_toast`))
       onChanged()
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e))
@@ -188,6 +190,10 @@ function SignupCard({ row, onChanged }: { row: SignupRequestRow; onChanged: () =
               <button type="button" onClick={() => setRejecting(true)} disabled={!!busy}
                 className="h-9 rounded-lg border border-red-200 px-4 text-sm font-medium text-red-600 hover:bg-red-50">
                 {t('admin.signups.reject')}
+              </button>
+              <button type="button" onClick={() => act('partner')} disabled={!!busy} title={t('admin.signups.approve_partner_hint')}
+                className="h-9 rounded-lg border border-emerald-600 px-4 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-60">
+                {busy === 'partner' ? t('admin.signups.approving') : t('admin.signups.approve_partner')}
               </button>
               <button type="button" onClick={() => act('approve')} disabled={!!busy}
                 className="h-9 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60">

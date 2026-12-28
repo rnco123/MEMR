@@ -47,8 +47,3 @@ export function buildStatement(month: string, amountsBefore: number[], lines: Pa
     lines,
   }
 }
-
-/** The statement for a "sales history only" login. Notes are typed by staff and may name someone. */
-export function withoutPatients(statement: PartnerStatement): PartnerStatement {
-  return { ...statement, lines: statement.lines.map((line) => ({ ...line, patient_name: null, note: null })) }
-}

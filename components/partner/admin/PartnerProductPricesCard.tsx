@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import { Card, INPUT, PRIMARY, sendJson } from '@/components/partner/admin/ui'
+import { BUTTON, Card, INPUT, PRIMARY, sendJson } from '@/components/partner/admin/ui'
 import { useT } from '@/lib/i18n'
 import { centsToInput, dollarsToCents, formatCents } from '@/lib/partner/money'
 import { PARTNER_COVERAGES, type PartnerCoverage, type PartnerProductPrice } from '@/lib/partner/types'
@@ -11,6 +11,7 @@ type Data = { products: { id: number; name: string; price_cents: number }[]; pri
 type Draft = { price: string; coverage: PartnerCoverage; offered: boolean }
 
 const MAX_RESULTS = 30
+const MAX_PER_SAVE = 500
 
 /** Shows the products that have a partner price; the search finds the rest. */
 export function PartnerProductPricesCard({ url, canEdit }: { url: string; canEdit: boolean }) {
@@ -54,6 +55,21 @@ export function PartnerProductPricesCard({ url, canEdit }: { url: string; canEdi
   }
   const edit = (id: number, patch: Partial<Draft>) => setDrafts({ ...drafts, [id]: { ...draftOf(id), ...patch } })
 
+  /** Fills in every product that has no partner price yet; nothing is saved until Save. */
+  const unpriced = (data?.products ?? []).filter((product) => !saved.get(product.id)?.offered && !(product.id in drafts))
+  const addAll = () => {
+    setSearch('')
+    setDrafts({
+      ...drafts,
+      ...Object.fromEntries(
+        unpriced.map((product): [number, Draft] => [
+          product.id,
+          { price: centsToInput(product.price_cents), coverage: saved.get(product.id)?.coverage ?? 'covered', offered: true },
+        ])
+      ),
+    })
+  }
+
   const save = async () => {
     const changed = Object.entries(drafts)
       // A product that was never priced and is not offered has nothing to save.
@@ -74,8 +90,10 @@ export function PartnerProductPricesCard({ url, canEdit }: { url: string; canEdi
     }
     setBusy(true)
     try {
-      const json = await sendJson<{ data: Data }>(url, 'POST', { prices: changed })
-      setData(json.data)
+      // The server takes at most this many at once.
+      for (let i = 0; i < changed.length; i += MAX_PER_SAVE) {
+        setData((await sendJson<{ data: Data }>(url, 'POST', { prices: changed.slice(i, i + MAX_PER_SAVE) })).data)
+      }
       setDrafts({})
       toast.success(t('partners.saved'))
     } catch (e) {
@@ -100,6 +118,11 @@ export function PartnerProductPricesCard({ url, canEdit }: { url: string; canEdi
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
+      ) : null}
+      {data && canEdit && unpriced.length > 0 ? (
+        <button type="button" className={`${BUTTON} mt-3`} disabled={busy} onClick={addAll}>
+          {t('partners.products_add_all', { count: unpriced.length })}
+        </button>
       ) : null}
       {data && !search.trim() && rows.length === 0 ? (
         <p className="mt-3 text-sm text-slate-600">{t('partners.products_empty')}</p>

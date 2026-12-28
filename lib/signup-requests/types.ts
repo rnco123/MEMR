@@ -57,6 +57,9 @@ export const signupRequestEditSchema = signupRequestFieldsSchema
   .partial()
   .refine((d) => Object.keys(d).length > 0, { message: 'Nothing to update' })
 
+/** Omitted means clinic. A partner books its members into our clinics. */
+export const signupRequestApproveSchema = z.object({ tenant_type: z.enum(['clinic', 'partner']).optional() })
+
 export const signupRequestRejectSchema = z.object({
   note: z.string().trim().max(2000).optional(),
 })

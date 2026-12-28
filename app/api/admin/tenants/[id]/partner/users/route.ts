@@ -75,7 +75,7 @@ export async function PATCH(request: Request, { params }: { params: { id: string
     const tenantId = parseTenantId(params.id)
     const parsed = partnerUserPatchSchema.safeParse(await request.json().catch(() => null))
     if (!parsed.success) throw parsed.error
-    const { uid, full_name: fullName, active, password, countries, reset_two_factor: resetTwoFactor } = parsed.data
+    const { uid, full_name: fullName, active, password, countries } = parsed.data
 
     const admin = createAdminClient()
     await requirePartnerTenant(admin, tenantId)
@@ -108,15 +108,6 @@ export async function PATCH(request: Request, { params }: { params: { id: string
     if (Object.keys(authChange).length > 0) {
       const { error } = await admin.auth.admin.updateUserById(uid, authChange)
       if (error) throw new AppError(error.message, 400, 'USER_UPDATE_FAILED')
-    }
-
-    if (resetTwoFactor) {
-      const { data: factors, error } = await admin.auth.admin.mfa.listFactors({ userId: uid })
-      if (error) throw error
-      for (const factor of factors.factors) {
-        const { error: removeError } = await admin.auth.admin.mfa.deleteFactor({ id: factor.id, userId: uid })
-        if (removeError) throw removeError
-      }
     }
 
     if (countries !== undefined) await savePartnerUserCountries(admin, uid, countries, actor.id)
