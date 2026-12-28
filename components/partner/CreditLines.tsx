@@ -42,9 +42,11 @@ export function CreditLines({
               </td>
               <td className="py-2 pr-3">
                 <p className="font-medium text-slate-900">{what(line)}</p>
-                {line.patient_name ? (
+                {line.booking_id ? (
                   <p>
-                    {line.patient_name}, {formatClinicDateOnly(line.visit_date, language)}, {line.location_title}
+                    {[line.patient_name, line.visit_date && formatClinicDateOnly(line.visit_date, language), line.location_title]
+                      .filter(Boolean)
+                      .join(', ')}
                   </p>
                 ) : null}
                 {line.approved_by ? <p className="text-slate-600">{t('partner.credit.approved_by', { name: line.approved_by })}</p> : null}

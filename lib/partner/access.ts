@@ -1,4 +1,4 @@
-import { PARTNER_HOME_COUNTRY } from '@/lib/partner/types'
+import { PARTNER_HOME_COUNTRY, type PartnerLoginAccess } from '@/lib/partner/types'
 
 export type PartnerDenial =
   | 'not_partner'
@@ -36,6 +36,9 @@ export function partnerDenial(facts: PartnerAccessFacts): PartnerDenial | null {
   if (facts.aal !== 'aal2') return 'two_factor_required'
   return null
 }
+
+/** Anything but an explicit 'full' gets the smaller access. */
+export const loginAccess = (value: unknown): PartnerLoginAccess => (value === 'full' ? 'full' : 'history')
 
 /** Reads the assurance level from an access token whose signature is already verified. */
 export function assuranceLevel(accessToken: string | null | undefined): string | null {

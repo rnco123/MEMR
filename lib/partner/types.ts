@@ -16,11 +16,16 @@ export type PartnerSettings = {
   low_credit_alert_cents: number
 }
 
+/** full: booking, visit records and history. history: the statement only. */
+export const PARTNER_LOGIN_ACCESS = ['full', 'history'] as const
+export type PartnerLoginAccess = (typeof PARTNER_LOGIN_ACCESS)[number]
+
 export type PartnerUserRow = {
   uid: string
   full_name: string
   email: string
   active: boolean
+  access: PartnerLoginAccess
   created_at: string
   /** Countries approved on top of the US. */
   countries: { country: string; approved_at: string }[]

@@ -3,10 +3,11 @@ import type { User } from '@supabase/supabase-js'
 import { headers as requestHeaders } from 'next/headers'
 import { AppError, AuthenticationError } from '@/lib/api-error-handler'
 import type { AuditAction, ResourceType } from '@/lib/audit'
-import { assuranceLevel, partnerDenial, type PartnerDenial } from '@/lib/partner/access'
+import { assuranceLevel, loginAccess, partnerDenial, type PartnerDenial } from '@/lib/partner/access'
 import { clientIp, countryForRequest } from '@/lib/partner/country'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { isPartnerAuthUser } from '@/lib/partner/marker'
+import type { PartnerLoginAccess } from '@/lib/partner/types'
 import { createSessionClient } from '@/lib/supabase/server'
 
 export type PartnerContext = {
@@ -17,6 +18,7 @@ export type PartnerContext = {
   tenantName: string
   tenantCode: string
   fullName: string
+  access: PartnerLoginAccess
   country: string | null
 }
 
@@ -29,6 +31,7 @@ type PartnerUserJoin = {
   tenant_id: number
   full_name: string
   active: boolean
+  access: string
   tenants: { name: string; tenant_code: string; tenant_type: string; is_active: boolean } | null
   partner_user_countries: { country: string; allowed: boolean }[] | null
 }
@@ -46,7 +49,7 @@ export async function getPartnerAccess(): Promise<PartnerAccess> {
   const { data: row, error: rowError } = await admin
     .from('partner_users')
     .select(
-      'tenant_id, full_name, active, tenants(name, tenant_code, tenant_type, is_active), partner_user_countries(country, allowed)'
+      'tenant_id, full_name, active, access, tenants(name, tenant_code, tenant_type, is_active), partner_user_countries(country, allowed)'
     )
     .eq('uid', user.id)
     .maybeSingle()
@@ -69,6 +72,7 @@ export async function getPartnerAccess(): Promise<PartnerAccess> {
     tenantName: tenant?.name ?? '',
     tenantCode: tenant?.tenant_code ?? '',
     fullName: partnerUser.full_name,
+    access: loginAccess(partnerUser.access),
     country,
   }
   const reason = partnerDenial({
@@ -90,11 +94,20 @@ const DENIAL_MESSAGES: Record<PartnerDenial, string> = {
   two_factor_required: 'Two-factor verification is required',
 }
 
-/** Guard for every /api/partner route. */
-export async function requirePartner(options: { allowBeforeTwoFactor?: boolean } = {}): Promise<PartnerContext> {
+/**
+ * Guard for every /api/partner route. A "sales history only" login is refused unless the
+ * route names it, so a new route is closed to it by default.
+ */
+export async function requirePartner(
+  options: { allowBeforeTwoFactor?: boolean; allowHistoryOnly?: boolean } = {}
+): Promise<PartnerContext> {
   const access = await getPartnerAccess()
   if (access.state === 'signed_out') throw new AuthenticationError()
-  if (access.state === 'ok') return access.context
+  if (access.state === 'ok') {
+    if (access.context.access === 'full' || options.allowHistoryOnly) return access.context
+    await auditPartner(access.context, 'partner_access_denied', 'system', null, { reason: 'history_only' })
+    throw new AppError('This login can only see the sales history', 403, 'PARTNER_HISTORY_ONLY')
+  }
   if (options.allowBeforeTwoFactor && access.reason === 'two_factor_required' && access.context) {
     return access.context
   }

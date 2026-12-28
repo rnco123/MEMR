@@ -1,6 +1,7 @@
 import 'server-only'
 import { NotFoundError, ValidationError } from '@/lib/api-error-handler'
 import type { createAdminClient } from '@/lib/supabase/admin'
+import { loginAccess } from '@/lib/partner/access'
 import { defaultPartnerSettings, type PartnerSettings, type PartnerUserRow } from '@/lib/partner/types'
 import { isPartnerTenant, type TenantRow } from '@/lib/tenants/types'
 
@@ -105,7 +106,7 @@ export async function loadClinicLocationGroups(admin: Admin): Promise<ClinicLoca
 export async function loadPartnerUsers(admin: Admin, tenantId: number): Promise<PartnerUserRow[]> {
   const { data, error } = await admin
     .from('partner_users')
-    .select('uid, full_name, email, active, created_at, partner_user_countries(country, approved_at, allowed)')
+    .select('uid, full_name, email, active, access, created_at, partner_user_countries(country, approved_at, allowed)')
     .eq('tenant_id', tenantId)
     .order('created_at', { ascending: true })
   if (error) throw error
@@ -114,6 +115,7 @@ export async function loadPartnerUsers(admin: Admin, tenantId: number): Promise<
     full_name: row.full_name as string,
     email: row.email as string,
     active: row.active === true,
+    access: loginAccess(row.access),
     created_at: row.created_at as string,
     countries: ((row.partner_user_countries ?? []) as { country: string; approved_at: string; allowed: boolean }[])
       .filter((c) => c.allowed)

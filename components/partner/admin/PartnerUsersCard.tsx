@@ -64,6 +64,7 @@ export function PartnerUsersCard({
                   )}
                 </p>
                 <p className="break-all text-sm text-slate-600">{user.email}</p>
+                {user.access === 'history' ? <p className="text-xs text-slate-600">{t('partners.access_history')}</p> : null}
                 <p className="text-xs text-slate-600">
                   {user.countries.length === 0
                     ? t('partners.countries_us')

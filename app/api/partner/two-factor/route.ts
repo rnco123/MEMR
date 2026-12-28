@@ -18,7 +18,7 @@ const bodySchema = z
  */
 export async function GET() {
   try {
-    await requirePartner({ allowBeforeTwoFactor: true })
+    await requirePartner({ allowBeforeTwoFactor: true, allowHistoryOnly: true })
     const supabase = await createSessionClient()
     const { data: factors, error } = await supabase.auth.mfa.listFactors()
     if (error) throw error
@@ -47,7 +47,7 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    const context = await requirePartner({ allowBeforeTwoFactor: true })
+    const context = await requirePartner({ allowBeforeTwoFactor: true, allowHistoryOnly: true })
     const key = `partner-2fa:${context.user.id}`
     if (peekRateLimit(key, CODE_LIMIT).blocked) {
       throw new RateLimitError('Too many wrong codes. Try again in 15 minutes.')
